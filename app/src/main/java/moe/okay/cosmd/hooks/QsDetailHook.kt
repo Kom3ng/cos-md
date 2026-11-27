@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.PorterDuff
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableWrapper
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -23,13 +26,16 @@ import java.util.WeakHashMap
 object QsDetailHook {
 
     private val detailMorphs = WeakHashMap<View, ExpressiveMorphDrawable>()
+    private var sysUiClassLoader: ClassLoader? = null
 
     fun install(registry: HookRegistry, cl: ClassLoader) {
+        sysUiClassLoader = cl
         hookUnifiedDialogBackgrounds(registry, cl)
         hookOplusQsDetail(registry, cl)
         hookSplitDetailContainerBinder(registry, cl)
         hookDetailItemsAdapter(registry, cl)
         hookMediaDetailDialog(registry, cl)
+        hookTransitionLaunchRadii(registry, cl)
         registry.logInfo("QsDetailHook installed")
     }
 
@@ -37,17 +43,16 @@ object QsDetailHook {
         ctx: Context,
         cfg: ModuleConfig,
         cornerDp: Float = M3ExpressiveTokens.CORNER_EXTRA_LARGE
-    ): ExpressiveMorphDrawable {
+    ): GradientDrawable {
         val scheme = M3ColorScheme.from(ctx)
         val fill = M3ExpressiveTokens.applySurfaceAlpha(scheme.surfaceContainerHigh, cfg.useTranslucentBlur)
         val radiusPx = M3ExpressiveTokens.dpToPx(ctx, cornerDp)
-        return ExpressiveMorphDrawable(fill, radiusPx).apply {
-            setTargetColor(fill, animate = false)
-            setTargetCornerRadius(topPx = radiusPx, topFull = false, animate = false)
-            setStroke(
-                M3ExpressiveTokens.dpToPx(ctx, 1f),
-                M3ExpressiveTokens.withAlpha(scheme.outlineVariant, 0.40f)
-            )
+        val strokePx = M3ExpressiveTokens.dpToPxInt(ctx, 1f).coerceAtLeast(1)
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx
+            setColor(fill)
+            setStroke(strokePx, M3ExpressiveTokens.withAlpha(scheme.outlineVariant, 0.40f))
         }
     }
 
@@ -55,30 +60,39 @@ object QsDetailHook {
         view: View,
         cfg: ModuleConfig,
         cornerDp: Float = M3ExpressiveTokens.CORNER_EXTRA_LARGE
-    ): ExpressiveMorphDrawable {
+    ) {
         val ctx = view.context
-        val scheme = M3ColorScheme.from(ctx)
-        val fill = M3ExpressiveTokens.applySurfaceAlpha(scheme.surfaceContainerHigh, cfg.useTranslucentBlur)
-        val radiusPx = M3ExpressiveTokens.dpToPx(ctx, cornerDp)
-        val existing = detailMorphs[view]
-        if (existing != null) {
-            existing.setTargetColor(fill, animate = false)
-            existing.setTargetCornerRadius(topPx = radiusPx, topFull = false, animate = false)
-            existing.setStroke(
-                M3ExpressiveTokens.dpToPx(ctx, 1f),
-                M3ExpressiveTokens.withAlpha(scheme.outlineVariant, 0.40f)
-            )
-            if (view.background !== existing) {
-                view.clipToOutline = false
-                view.background = existing
+        val surface = buildDetailSurfaceDrawable(ctx, cfg, cornerDp)
+        val existingBg = view.background
+        if (existingBg != null && existingBg.javaClass.name.endsWith("TileDrawableWrapper")) {
+            runCatching {
+                existingBg.javaClass.findMethodOrNull("setDrawable", Drawable::class.java)
+                    ?.invoke(existingBg, surface)
+            }.onFailure {
+                view.background = surface
             }
-            return existing
+            val cl = sysUiClassLoader ?: existingBg.javaClass.classLoader
+            val roundRectProviderCls = cl?.findClassOrNull(
+                "com.oplusos.systemui.common.outline.RoundRectOutlineProvider"
+            )
+            val cornerOutlineCls = cl?.findClassOrNull(
+                "com.oplusos.systemui.common.outline.CornerOutlineProvider"
+            )
+            val provider = roundRectProviderCls?.findConstructorOrNull(
+                Float::class.javaPrimitiveType!!,
+                Float::class.javaObjectType
+            )?.let { ctor ->
+                runCatching { ctor.newInstance(M3ExpressiveTokens.dpToPx(ctx, cornerDp), null) }.getOrNull()
+            }
+            if (provider != null && cornerOutlineCls != null) {
+                runCatching {
+                    existingBg.javaClass.findMethodOrNull("setPathProvider", cornerOutlineCls)
+                        ?.invoke(existingBg, provider)
+                }
+            }
+        } else {
+            view.background = surface
         }
-        val morph = buildDetailSurfaceDrawable(ctx, cfg, cornerDp)
-        detailMorphs[view] = morph
-        view.clipToOutline = false
-        view.background = morph
-        return morph
     }
 
     // -------------------------------------------------------------------------
@@ -577,6 +591,83 @@ object QsDetailHook {
                 photo.setColorFilter(scheme.onSurfaceVariant, PorterDuff.Mode.SRC_IN)
             } else {
                 photo.clearColorFilter()
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Transition Animator Corner Radius Synchronization
+    // -------------------------------------------------------------------------
+
+    private fun hookTransitionLaunchRadii(registry: HookRegistry, cl: ClassLoader) {
+        val ghostCtrlClass = cl.findClassOrNull(
+            "com.android.systemui.animation.GhostedViewTransitionAnimatorController"
+        ) ?: return
+        val stateClass = cl.findClassOrNull(
+            "com.android.systemui.animation.TransitionAnimator\$State"
+        )
+
+        if (stateClass != null) {
+            registry.register(
+                "qs_ghost_transition_progress",
+                ghostCtrlClass.findMethodOrNull(
+                    "onTransitionAnimationProgress",
+                    stateClass,
+                    Float::class.javaPrimitiveType!!,
+                    Float::class.javaPrimitiveType!!
+                )
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val ctrl = chain.thisObject
+                val state = chain.getArg(0)
+                if (ctrl != null && state != null && cfg.enabled && cfg.enableControlCenter) {
+                    val topR = runCatching {
+                        state.javaClass.findMethodOrNull("getTopCornerRadius")?.invoke(state) as? Float
+                    }.getOrNull()
+                    val botR = runCatching {
+                        state.javaClass.findMethodOrNull("getBottomCornerRadius")?.invoke(state) as? Float
+                    }.getOrNull() ?: topR
+                    if (topR != null) {
+                        syncGhostControllerMorphRadii(ctrl, topR, botR)
+                    }
+                }
+                res
+            }
+        }
+
+        val endMethods = listOfNotNull(
+            ghostCtrlClass.findMethodOrNull("onTransitionAnimationEnd", Boolean::class.javaPrimitiveType!!),
+            ghostCtrlClass.findMethodOrNull("onTransitionAnimationCancelled", Boolean::class.javaObjectType)
+        )
+        registry.registerAll("qs_ghost_transition_end", endMethods) { chain ->
+            val res = chain.proceed()
+            val ctrl = chain.thisObject
+            if (ctrl != null) {
+                syncGhostControllerMorphRadii(ctrl, null, null)
+            }
+            res
+        }
+    }
+
+    private fun syncGhostControllerMorphRadii(ctrl: Any, topPx: Float?, botPx: Float?) {
+        val rawBg = ctrl.getFieldValue<Drawable>("background")
+        applyTransitionRadiusToDrawableTree(rawBg, topPx, botPx)
+        val wrappedBg = ctrl.getFieldValue<Any>("backgroundDrawable")?.getFieldValue<Drawable>("wrapped")
+        if (wrappedBg !== rawBg) {
+            applyTransitionRadiusToDrawableTree(wrappedBg, topPx, botPx)
+        }
+    }
+
+    private fun applyTransitionRadiusToDrawableTree(drawable: Drawable?, topPx: Float?, botPx: Float?) {
+        when (drawable) {
+            null -> return
+            is ExpressiveMorphDrawable -> drawable.setTransitionCornerRadius(topPx, botPx)
+            is DrawableWrapper -> applyTransitionRadiusToDrawableTree(drawable.drawable, topPx, botPx)
+            is LayerDrawable -> {
+                for (i in 0 until drawable.numberOfLayers) {
+                    applyTransitionRadiusToDrawableTree(drawable.getDrawable(i), topPx, botPx)
+                }
             }
         }
     }

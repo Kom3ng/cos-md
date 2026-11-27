@@ -45,6 +45,8 @@ class ExpressiveMorphDrawable(
 
     private var currentTopRadiusPx: Float = initialRadiusPx
     private var currentBottomRadiusPx: Float = initialRadiusPx
+    private var transitionTopRadiusPx: Float? = null
+    private var transitionBottomRadiusPx: Float? = null
 
     private var startColor: Int = initialColor
     private var targetColor: Int = initialColor
@@ -126,6 +128,17 @@ class ExpressiveMorphDrawable(
         bottomRadiusSpring.animateTo(resolvedBottom, spec)
     }
 
+    fun setTransitionCornerRadius(topPx: Float?, bottomPx: Float? = topPx) {
+        if (transitionTopRadiusPx != topPx || transitionBottomRadiusPx != bottomPx) {
+            transitionTopRadiusPx = topPx
+            transitionBottomRadiusPx = bottomPx
+            if (topPx == null && bottomPx == null) {
+                onBoundsChange(bounds)
+            }
+            invalidateSelf()
+        }
+    }
+
     private fun resolveFullIfNeeded(explicitPx: Float, isFull: Boolean): Float {
         if (!isFull) return explicitPx.coerceAtLeast(0f)
         val b = bounds
@@ -135,12 +148,12 @@ class ExpressiveMorphDrawable(
 
     override fun onBoundsChange(bounds: android.graphics.Rect) {
         super.onBoundsChange(bounds)
-        if (topIsFull) {
+        if (topIsFull && transitionTopRadiusPx == null) {
             val full = resolveFullIfNeeded(topRadiusTargetPx, true)
             topRadiusTargetPx = full
             topRadiusSpring.snapTo(full)
         }
-        if (bottomIsFull) {
+        if (bottomIsFull && transitionBottomRadiusPx == null) {
             val full = resolveFullIfNeeded(bottomRadiusTargetPx, true)
             bottomRadiusTargetPx = full
             bottomRadiusSpring.snapTo(full)
@@ -160,8 +173,8 @@ class ExpressiveMorphDrawable(
         )
 
         val maxR = min(rectF.width(), rectF.height()) / 2f
-        val topR = currentTopRadiusPx.coerceIn(0f, maxR)
-        val botR = currentBottomRadiusPx.coerceIn(0f, maxR)
+        val topR = (transitionTopRadiusPx ?: currentTopRadiusPx).coerceIn(0f, maxR)
+        val botR = (transitionBottomRadiusPx ?: currentBottomRadiusPx).coerceIn(0f, maxR)
 
         radii[0] = topR
         radii[1] = topR
