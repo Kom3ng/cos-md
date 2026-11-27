@@ -119,8 +119,11 @@ data class M3ColorScheme(
         private var cachedScheme: M3ColorScheme? = null
 
         fun from(context: Context): M3ColorScheme {
-            val res = context.resources
-            val isNight = (res.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            val appCtx = context.applicationContext ?: context
+            val res = appCtx.resources ?: context.resources
+            val uiMode = res.configuration?.uiMode
+                ?: Resources.getSystem().configuration.uiMode
+            val isNight = (uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
             val suffix = if (isNight) "dark" else "light"
             val primaryProbe = resolveSystemColor(

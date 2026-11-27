@@ -13,6 +13,8 @@ import android.service.notification.StatusBarNotification
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
 import android.widget.ImageView
 import android.widget.TextView
 import moe.okay.cosmd.config.ModuleConfig
@@ -21,12 +23,12 @@ import moe.okay.cosmd.theme.M3ColorScheme
 import moe.okay.cosmd.theme.M3ExpressiveTokens
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Transforms ColorOS 17 notification cards, grouping corners, clear/close buttons,
- * notification titles, and shade scrim into Material 3 Expressive style.
+ * notification typography/contrast, and shade scrim into Material 3 Expressive style.
  */
 object NotificationShadeHook {
 
@@ -39,7 +41,8 @@ object NotificationShadeHook {
         hookNotificationBackground(registry, cl)
         hookNotificationOutline(registry, cl)
         hookNotificationDimensions(registry)
-        hookNotificationTypography(registry, cl)
+        hookNotificationColorUtil(registry, cl)
+        hookNotificationTypographyAndContrast(registry, cl)
         hookClearAndCloseButtons(registry, cl)
         hookSpotLightSuppression(registry, cl)
         hookShadeScrim(registry, cl)
@@ -78,14 +81,18 @@ object NotificationShadeHook {
 
             val ext = chain.thisObject ?: return@register chain.proceed()
             val canvas = chain.getArg(0) as? Canvas ?: return@register chain.proceed()
+            val origDrawable = chain.getArg(1) as? Drawable
             val bgView = runCatching { getBgViewMethod?.invoke(ext) as? View }.getOrNull()
                 ?: return@register chain.proceed()
 
+            // Leave colorized / media / custom rows to native rendering so foreground & background contrast never clash
             val noColorized = runCatching { (noColorizedMethod?.invoke(ext) as? Boolean) ?: true }
                 .getOrDefault(true)
-            val customColor = if (!noColorized) extractNotificationColor(ext) else 0
+            val parentName = bgView.parent?.javaClass?.name ?: ""
+            if (!noColorized || parentName.endsWith("OplusCustomRow")) {
+                return@register chain.proceed()
+            }
 
-            // Invoke original onDrawListener if attached so SystemUI animations stay in sync
             runCatching {
                 @Suppress("UNCHECKED_CAST")
                 val listener = getOnDrawListenerMethod?.invoke(ext) as? Function0<*>
@@ -134,12 +141,17 @@ object NotificationShadeHook {
             val topR = mapNotificationRadiusPx(ctx, rawTopR)
             val botR = mapNotificationRadiusPx(ctx, rawBotR)
 
-            val baseFill = if (!noColorized && customColor != 0) {
-                blendColor(scheme.surfaceContainerHigh, customColor, 0.24f)
-            } else {
-                scheme.surfaceContainerHigh
-            }
-            val fillColor = M3ExpressiveTokens.applySurfaceAlpha(baseFill, cfg.useTranslucentBlur)
+            // M3 Card surface: bright surfaceContainerLow in Light mode, surfaceContainerHigh in Dark mode
+            val baseFill = if (scheme.isNight) scheme.surfaceContainerHigh else scheme.surfaceContainerLow
+            val fillWithBlurPref = M3ExpressiveTokens.applySurfaceAlpha(baseFill, cfg.useTranslucentBlur)
+            val drawableAlpha = origDrawable?.alpha ?: 255
+            val finalAlpha = ((Color.alpha(fillWithBlurPref) * drawableAlpha) / 255f).roundToInt().coerceIn(0, 255)
+            val finalFill = Color.argb(
+                finalAlpha,
+                Color.red(fillWithBlurPref),
+                Color.green(fillWithBlurPref),
+                Color.blue(fillWithBlurPref)
+            )
 
             val rect = RectF(left, top, right, bottom)
             val maxR = min(rect.width(), rect.height()) / 2f
@@ -152,15 +164,20 @@ object NotificationShadeHook {
 
             val path = Path().apply { addRoundRect(rect, radii, Path.Direction.CW) }
 
-            cardFillPaint.color = fillColor
+            cardFillPaint.color = finalFill
             canvas.drawPath(path, cardFillPaint)
 
             val strokeWidth = M3ExpressiveTokens.dpToPx(ctx, 0.8f)
             cardStrokePaint.strokeWidth = strokeWidth
-            cardStrokePaint.color = M3ExpressiveTokens.withAlpha(scheme.outlineVariant, 0.35f)
+            val strokeAlpha = ((255 * 0.35f * drawableAlpha) / 255f).roundToInt().coerceIn(0, 255)
+            cardStrokePaint.color = Color.argb(
+                strokeAlpha,
+                Color.red(scheme.outlineVariant),
+                Color.green(scheme.outlineVariant),
+                Color.blue(scheme.outlineVariant)
+            )
             canvas.drawPath(path, cardStrokePaint)
 
-            // Preserve ColorOS zoom icon & click feedback inside card bounds
             runCatching {
                 drawClickEffectMethod?.invoke(
                     ext,
@@ -275,35 +292,232 @@ object NotificationShadeHook {
         }
     }
 
-    private fun hookNotificationTypography(registry: HookRegistry, cl: ClassLoader) {
-        val headerWrapperClass = cl.findClassOrNull(
-            "com.android.systemui.statusbar.notification.row.wrapper.NotificationHeaderViewWrapper"
+    private fun hookNotificationColorUtil(registry: HookRegistry, cl: ClassLoader) {
+        val colorUtilClass = cl.findClassOrNull(
+            "com.oplus.systemui.notification.utlils.NotificationColorUtil"
         ) ?: return
+
+        val primaryMethods = listOfNotNull(
+            colorUtilClass.findMethodOrNull("getCouiColorPrimaryNeutral", Context::class.java),
+            colorUtilClass.findMethodOrNull("getCouiColorLabelPrimary", Context::class.java)
+        )
+        registry.registerAll("notif_color_util_primary", primaryMethods) { chain ->
+            val cfg = ModuleConfig.current
+            val ctx = chain.getArg(0) as? Context
+            if (cfg.enabled && cfg.enableNotificationShade && ctx != null) {
+                M3ColorScheme.from(ctx).onSurface
+            } else {
+                chain.proceed()
+            }
+        }
+
+        val secondaryMethods = listOfNotNull(
+            colorUtilClass.findMethodOrNull("getCouiColorSecondaryNeutral", Context::class.java),
+            colorUtilClass.findMethodOrNull("getCouiColorLabelSecondary", Context::class.java)
+        )
+        registry.registerAll("notif_color_util_secondary", secondaryMethods) { chain ->
+            val cfg = ModuleConfig.current
+            val ctx = chain.getArg(0) as? Context
+            if (cfg.enabled && cfg.enableNotificationShade && ctx != null) {
+                M3ColorScheme.from(ctx).onSurfaceVariant
+            } else {
+                chain.proceed()
+            }
+        }
+    }
+
+    private fun hookNotificationTypographyAndContrast(registry: HookRegistry, cl: ClassLoader) {
         val rowClass = cl.findClassOrNull(
             "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow"
         ) ?: return
+        val customWrapperClass = cl.findClassOrNull(
+            "com.android.systemui.statusbar.notification.row.wrapper.NotificationDecoratedCustomViewWrapper"
+        )
+        val hasCustomViewMethod = customWrapperClass?.findMethodOrNull("hasCustomView", View::class.java)
 
-        val onContentUpdated = headerWrapperClass.findMethodOrNull("onContentUpdated", rowClass)
-        registry.register("notif_header_typography", onContentUpdated) { chain ->
-            val result = chain.proceed()
-            val cfg = ModuleConfig.current
-            if (!cfg.enabled || !cfg.enableNotificationShade || !cfg.enableEmphasizedType) {
-                return@register result
+        val headerWrapperClass = cl.findClassOrNull(
+            "com.android.systemui.statusbar.notification.row.wrapper.NotificationHeaderViewWrapper"
+        )
+        if (headerWrapperClass != null) {
+            registry.register(
+                "notif_header_typography",
+                headerWrapperClass.findMethodOrNull("onContentUpdated", rowClass)
+            ) { chain ->
+                val result = chain.proceed()
+                val cfg = ModuleConfig.current
+                if (!cfg.enabled || !cfg.enableNotificationShade) return@register result
+                val wrapper = chain.thisObject ?: return@register result
+                val row = chain.getArg(0)
+                applyM3TextContrastToWrapper(wrapper, row, cfg, hasCustomViewMethod)
+                result
             }
-            val wrapper = chain.thisObject ?: return@register result
-            val view = wrapper.getFieldValue<View>("mView") ?: return@register result
-            val scheme = M3ColorScheme.from(view.context)
-            val titleView = wrapper.getFieldValue<TextView>("mHeaderText")
-                ?: view.findViewById<TextView>(android.R.id.title)
-            titleView?.let { tv ->
-                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
-                tv.setTextColor(scheme.onSurface)
-            }
-            val textId = view.resources.getIdentifier("text", "id", "android")
-            val textView = if (textId != 0) view.findViewById<TextView>(textId) else null
-            textView?.setTextColor(scheme.onSurfaceVariant)
-            result
         }
+
+        val templateWrapperClass = cl.findClassOrNull(
+            "com.android.systemui.statusbar.notification.row.wrapper.NotificationTemplateViewWrapper"
+        )
+        if (templateWrapperClass != null) {
+            registry.register(
+                "notif_template_typography",
+                templateWrapperClass.findMethodOrNull("onContentUpdated", rowClass)
+            ) { chain ->
+                val result = chain.proceed()
+                val cfg = ModuleConfig.current
+                if (!cfg.enabled || !cfg.enableNotificationShade) return@register result
+                val wrapper = chain.thisObject ?: return@register result
+                val row = chain.getArg(0)
+                applyM3TextContrastToWrapper(wrapper, row, cfg, hasCustomViewMethod)
+                result
+            }
+        }
+
+        val bigTextExClass = cl.findClassOrNull(
+            "com.oplus.systemui.statusbar.notification.row.wrapper.OplusNotificationBigTextTemplateViewWrapperExImpl"
+        )
+        if (bigTextExClass != null) {
+            registry.register(
+                "notif_bigtext_contrast",
+                bigTextExClass.findMethodOrNull("resolveTitleAndText")
+            ) { chain ->
+                val result = chain.proceed()
+                val cfg = ModuleConfig.current
+                if (!cfg.enabled || !cfg.enableNotificationShade) return@register result
+                val ex = chain.thisObject ?: return@register result
+                val baseWrapper = runCatching {
+                    ex.javaClass.findMethodOrNull("getBase")?.invoke(ex)
+                }.getOrNull() ?: return@register result
+                val row = baseWrapper.getFieldValue<Any>("mRow")
+                applyM3TextContrastToWrapper(baseWrapper, row, cfg, hasCustomViewMethod)
+                result
+            }
+        }
+    }
+
+    private fun applyM3TextContrastToWrapper(
+        wrapper: Any,
+        row: Any?,
+        cfg: ModuleConfig,
+        hasCustomViewMethod: java.lang.reflect.Method?
+    ) {
+        val view = wrapper.getFieldValue<View>("mView") ?: return
+        val wrapperCls = wrapper.javaClass.name
+        if (wrapperCls.contains("CustomView") || wrapperCls.contains("MediaTemplate")) {
+            return
+        }
+        val hasCustom = runCatching {
+            (hasCustomViewMethod?.invoke(null, view) as? Boolean) ?: false
+        }.getOrDefault(false)
+        if (hasCustom) return
+        if (isRowColorizedOrCustom(row)) return
+
+        val ctx = view.context
+        val scheme = M3ColorScheme.from(ctx)
+        val primaryColor = scheme.onSurface
+        val secondaryColor = scheme.onSurfaceVariant
+
+        // Primary foreground texts
+        val titleView = wrapper.getFieldValue<TextView>("mTitle")
+            ?: view.findViewById<TextView>(android.R.id.title)
+        titleView?.let { tv ->
+            tv.setTextColor(primaryColor)
+            if (cfg.enableEmphasizedType) {
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
+            }
+        }
+        wrapper.getFieldValue<TextView>("mHeaderText")?.setTextColor(primaryColor)
+        wrapper.getFieldValue<TextView>("mAppNameText")?.setTextColor(primaryColor)
+        wrapper.getFieldValue<TextView>("mAltTitle")?.let { tv ->
+            tv.setTextColor(primaryColor)
+            if (cfg.enableEmphasizedType) {
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
+            }
+        }
+
+        // Secondary foreground texts
+        wrapper.getFieldValue<TextView>("mText")?.setTextColor(secondaryColor)
+
+        val res = view.resources
+        val primaryNames = arrayOf("title", "app_name_text", "header_text", "conversation_text", "inbox_sender")
+        for (name in primaryNames) {
+            val id = res.getIdentifier(name, "id", "android")
+            if (id != 0) {
+                (view.findViewById<View>(id) as? TextView)?.let { tv ->
+                    tv.setTextColor(primaryColor)
+                    if (cfg.enableEmphasizedType && name == "title") {
+                        tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
+                    }
+                }
+            }
+        }
+
+        val secondaryNames = arrayOf(
+            "text", "big_text", "time", "chronometer", "header_text_secondary",
+            "header_text_divider", "time_divider",
+            "inbox_text0", "inbox_text1", "inbox_text2", "inbox_text3",
+            "inbox_text4", "inbox_text5", "inbox_text6"
+        )
+        for (name in secondaryNames) {
+            val id = res.getIdentifier(name, "id", "android")
+            if (id != 0) {
+                (view.findViewById<View>(id) as? TextView)?.setTextColor(secondaryColor)
+            }
+        }
+
+        // Action buttons & messaging subtrees
+        val actionsId = res.getIdentifier("actions", "id", "android")
+        if (actionsId != 0) {
+            styleActionButtons(view.findViewById(actionsId), scheme.primary, cfg.enableEmphasizedType)
+        }
+        val expandBtnId = res.getIdentifier("expand_button", "id", "android")
+        if (expandBtnId != 0) {
+            styleExpandButton(view.findViewById(expandBtnId), scheme)
+        }
+    }
+
+    private fun styleActionButtons(view: View?, accentColor: Int, emphasized: Boolean) {
+        if (view == null) return
+        when (view) {
+            is Button -> {
+                view.setTextColor(accentColor)
+                if (emphasized) {
+                    view.typeface = M3ExpressiveTokens.emphasizedTypeface(view.typeface, bold = true)
+                }
+            }
+            is ViewGroup -> {
+                for (i in 0 until view.childCount) {
+                    styleActionButtons(view.getChildAt(i), accentColor, emphasized)
+                }
+            }
+        }
+    }
+
+    private fun styleExpandButton(view: View?, scheme: M3ColorScheme) {
+        if (view == null) return
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                when (val child = view.getChildAt(i)) {
+                    is TextView -> child.setTextColor(scheme.onSurface)
+                    is ImageView -> child.imageTintList = ColorStateList.valueOf(scheme.onSurface)
+                }
+            }
+        }
+    }
+
+    private fun isRowColorizedOrCustom(row: Any?): Boolean {
+        if (row == null) return false
+        if (row.javaClass.name.endsWith("OplusCustomRow")) return true
+        val entry = runCatching {
+            row.javaClass.findMethodOrNull("getEntry")?.invoke(row)
+        }.getOrNull() ?: return false
+        val sbn = runCatching {
+            entry.javaClass.findMethodOrNull("getSbn")?.invoke(entry) as? StatusBarNotification
+        }.getOrNull() ?: return false
+        val notif = sbn.notification ?: return false
+        val isColorized = (runCatching {
+            notif.javaClass.findMethodOrNull("isColorized")?.invoke(notif) as? Boolean
+        }.getOrNull() == true) || notif.extras?.getBoolean(android.app.Notification.EXTRA_COLORIZED, false) == true
+        @Suppress("DEPRECATION")
+        return isColorized || notif.contentView != null || notif.bigContentView != null
     }
 
     private fun hookClearAndCloseButtons(registry: HookRegistry, cl: ClassLoader) {
@@ -485,14 +699,6 @@ object NotificationShadeHook {
         } else {
             M3ExpressiveTokens.dpToPx(context, M3ExpressiveTokens.CORNER_EXTRA_LARGE)
         }
-    }
-
-    private fun extractNotificationColor(ext: Any): Int {
-        val entry = ext.getFieldValue<Any>("entry") ?: return 0
-        val sbn = runCatching {
-            entry.javaClass.findMethodOrNull("getSbn")?.invoke(entry) as? StatusBarNotification
-        }.getOrNull() ?: return 0
-        return sbn.notification?.color ?: 0
     }
 
     private fun resolveResEntryName(res: Resources, id: Int): String {

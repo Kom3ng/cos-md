@@ -2,6 +2,7 @@ package moe.okay.cosmd.hooks
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -9,6 +10,9 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.util.StateSet
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -20,29 +24,40 @@ import moe.okay.cosmd.theme.ExpressiveMorphDrawable
 import moe.okay.cosmd.theme.M3ColorScheme
 import moe.okay.cosmd.theme.M3ExpressiveTokens
 import java.lang.reflect.Constructor
+import java.lang.reflect.Method
 import java.util.WeakHashMap
-import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Transforms Classic QS and Split Control Center tiles, highlight tiles,
- * brightness/volume sliders, and media panel into Material 3 Expressive style.
+ * Transforms Classic QS and Split Control Center tiles, highlight tiles, 2x2/3-stage tiles,
+ * quick-entrance/edit buttons, detail tiles, brightness/volume sliders, and media panel
+ * into Material 3 Expressive style.
  */
 object ControlCenterHook {
 
     private val tileMorphDrawables = WeakHashMap<View, ExpressiveMorphDrawable>()
     private val tilePressedStates = WeakHashMap<View, Boolean>()
+    private val tileViewOwners = WeakHashMap<View, View>() // bgView -> owner tileView
     private val sliderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     fun install(registry: HookRegistry, cl: ClassLoader) {
         hookBaseTiles(registry, cl)
         hookTileLabels(registry, cl)
         hookHighlightTiles(registry, cl)
+        hookSplitResizeableTiles(registry, cl)
+        hookSplitTileLabelsAndIcons(registry, cl)
+        hookQuickEntranceAndEditButtons(registry, cl)
+        hookDetailAndScenarioTiles(registry, cl)
+        hookUniversalPressMorph(registry, cl)
         hookResPoolsAndSpotlight(registry, cl)
         hookQsSliders(registry, cl)
         hookMediaPanel(registry, cl)
         registry.logInfo("ControlCenterHook installed")
     }
+
+    // -------------------------------------------------------------------------
+    // Classic QS 1x1 & 2x1 Tiles
+    // -------------------------------------------------------------------------
 
     private fun hookBaseTiles(registry: HookRegistry, cl: ClassLoader) {
         val baseTileClass = cl.findClassOrNull(
@@ -76,8 +91,7 @@ object ControlCenterHook {
             val cfg = ModuleConfig.current
             val view = chain.thisObject as? View
             if (view != null && cfg.enabled && cfg.enableControlCenter) {
-                val stateObj = chain.getArg(0)
-                val stateInt = stateObj?.getFieldValue<Int>("state")
+                val stateInt = chain.getArg(0)?.getFieldValue<Int>("state")
                     ?: view.getFieldValue<Int>("mTileIconState")
                     ?: 1
                 applyBaseTileVisuals(view, setDrawableMethod, animate = cfg.enableSpringMorph, overrideState = stateInt)
@@ -93,8 +107,7 @@ object ControlCenterHook {
             val cfg = ModuleConfig.current
             val view = chain.thisObject as? View
             if (view != null && cfg.enabled && cfg.enableControlCenter) {
-                val stateObj = chain.getArg(0)
-                val stateInt = stateObj?.getFieldValue<Int>("state")
+                val stateInt = chain.getArg(0)?.getFieldValue<Int>("state")
                     ?: view.getFieldValue<Int>("mTileIconState")
                     ?: 1
                 applyBaseTileVisuals(view, setDrawableMethod, animate = false, overrideState = stateInt)
@@ -123,7 +136,7 @@ object ControlCenterHook {
 
     private fun applyBaseTileVisuals(
         tileView: View,
-        setDrawableMethod: java.lang.reflect.Method?,
+        setDrawableMethod: Method?,
         animate: Boolean,
         overrideState: Int? = null
     ) {
@@ -134,25 +147,10 @@ object ControlCenterHook {
 
         val bgView = tileView.getFieldValue<ImageView>("mBg") ?: return
         val bgWrapper = tileView.getFieldValue<Drawable>("mBgDrawable")
+        tileViewOwners[bgView] = tileView
         val morph = ensureMorphForBg(bgView, bgWrapper, setDrawableMethod, scheme)
 
-        val (bgColor, iconColor, isSquare) = when (stateInt) {
-            2 -> Triple(
-                M3ExpressiveTokens.applySurfaceAlpha(scheme.primary, cfg.useTranslucentBlur),
-                scheme.onPrimary,
-                true
-            )
-            0, 101 -> Triple(
-                M3ExpressiveTokens.withAlpha(scheme.surfaceContainer, 0.38f),
-                M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f),
-                false
-            )
-            else -> Triple(
-                M3ExpressiveTokens.applySurfaceAlpha(scheme.surfaceContainerHigh, cfg.useTranslucentBlur),
-                scheme.onSurfaceVariant,
-                false
-            )
-        }
+        val (bgColor, iconColor, isSquare) = resolveTileStateColors(scheme, cfg, stateInt, inactiveUsesVariant = true)
 
         morph.setStateLayerColor(
             M3ExpressiveTokens.withAlpha(if (stateInt == 2) scheme.onPrimary else scheme.onSurface, 0.10f)
@@ -313,7 +311,7 @@ object ControlCenterHook {
 
     private fun applyHighlightTileVisuals(
         tileView: View,
-        setDrawableMethod: java.lang.reflect.Method?,
+        setDrawableMethod: Method?,
         animate: Boolean,
         overrideState: Int? = null
     ) {
@@ -324,25 +322,10 @@ object ControlCenterHook {
 
         val bgView = tileView.getFieldValue<View>("mBg") ?: return
         val bgWrapper = tileView.getFieldValue<Drawable>("mBgDrawable")
+        tileViewOwners[bgView] = tileView
         val morph = ensureMorphForBg(bgView, bgWrapper, setDrawableMethod, scheme)
 
-        val (bgColor, fgColor, isSquare) = when (stateInt) {
-            2 -> Triple(
-                M3ExpressiveTokens.applySurfaceAlpha(scheme.primary, cfg.useTranslucentBlur),
-                scheme.onPrimary,
-                true
-            )
-            0, 101 -> Triple(
-                M3ExpressiveTokens.withAlpha(scheme.surfaceContainer, 0.38f),
-                M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f),
-                false
-            )
-            else -> Triple(
-                M3ExpressiveTokens.applySurfaceAlpha(scheme.surfaceContainerHigh, cfg.useTranslucentBlur),
-                scheme.onSurface,
-                false
-            )
-        }
+        val (bgColor, fgColor, isSquare) = resolveTileStateColors(scheme, cfg, stateInt, inactiveUsesVariant = false)
 
         morph.setStateLayerColor(
             M3ExpressiveTokens.withAlpha(if (stateInt == 2) scheme.onPrimary else scheme.onSurface, 0.10f)
@@ -367,18 +350,665 @@ object ControlCenterHook {
         tintViewTree(iconView, iconColor)
 
         val labelSwitcher = tileView.getFieldValue<TextSwitcher>("mLabel")
-        if (labelSwitcher != null) {
-            for (i in 0 until labelSwitcher.childCount) {
-                val tv = labelSwitcher.getChildAt(i) as? TextView ?: continue
-                tv.setTextColor(fgColor)
-                if (cfg.enableEmphasizedType) {
-                    tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = stateInt == 2)
-                }
-            }
-        }
+        styleTextSwitcher(labelSwitcher, fgColor, bold = cfg.enableEmphasizedType && stateInt == 2)
         tileView.getFieldValue<ImageView>("mExpandIndicator")?.imageTintList =
             ColorStateList.valueOf(if (stateInt == 1) scheme.onSurfaceVariant else fgColor)
     }
+
+    // -------------------------------------------------------------------------
+    // Split Control Center Resizeable Tiles (1x1, 2x1, 2x2, 3-Stage)
+    // -------------------------------------------------------------------------
+
+    private fun hookSplitResizeableTiles(registry: HookRegistry, cl: ClassLoader) {
+        val baseClass = cl.findClassOrNull(
+            "com.oplus.systemui.plugins.qs.customize.view.tile.OplusQSResizeableTileView"
+        ) ?: return
+        val tileStateClass = cl.findClassOrNull("com.android.systemui.plugins.qs.QSTile\$State")
+        val wrapperClass = cl.findClassOrNull("com.oplus.systemui.qs.base.res.drawable.TileDrawableWrapper")
+        val setDrawableMethod = wrapperClass?.findMethodOrNull("setDrawable", Drawable::class.java)
+        val transitionClass = cl.findClassOrNull("com.oplus.systemui.qs.base.res.drawable.TileTransitionDrawable")
+        val setTransAlphaMethod = transitionClass?.findMethodOrNull("setTransitionAlpha", Int::class.javaPrimitiveType!!)
+
+        registry.register("qs_sep_attached", baseClass.findMethodOrNull("onAttachedToWindow")) { chain ->
+            val res = chain.proceed()
+            val cfg = ModuleConfig.current
+            val view = chain.thisObject as? View
+            if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                applySplitTileVisuals(view, setDrawableMethod, setTransAlphaMethod, animate = false)
+            }
+            res
+        }
+
+        registry.register(
+            "qs_sep_theme_applied",
+            baseClass.findMethodOrNull("onThemeApplied", Boolean::class.javaPrimitiveType!!)
+        ) { chain ->
+            val res = chain.proceed()
+            val cfg = ModuleConfig.current
+            val view = chain.thisObject as? View
+            if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                applySplitTileVisuals(view, setDrawableMethod, setTransAlphaMethod, animate = false)
+            }
+            res
+        }
+
+        registry.register(
+            "qs_sep_config_changed",
+            baseClass.findMethodOrNull("onConfigurationChanged", Configuration::class.java)
+        ) { chain ->
+            val res = chain.proceed()
+            val cfg = ModuleConfig.current
+            val view = chain.thisObject as? View
+            if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                applySplitTileVisuals(view, setDrawableMethod, setTransAlphaMethod, animate = false)
+            }
+            res
+        }
+
+        if (tileStateClass != null) {
+            registry.register(
+                "qs_sep_color_state_changed",
+                baseClass.findMethodOrNull("onQsColorStateChanged", tileStateClass)
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val view = chain.thisObject as? View
+                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                    applySplitTileVisuals(view, setDrawableMethod, setTransAlphaMethod, animate = false)
+                }
+                res
+            }
+
+            registry.register(
+                "qs_sep_handle_state",
+                baseClass.findMethodOrNull("access\$handleStateChanged", baseClass, tileStateClass)
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val view = chain.getArg(0) as? View
+                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                    val stateInt = chain.getArg(1)?.getFieldValue<Int>("state")
+                    applySplitTileVisuals(
+                        view,
+                        setDrawableMethod,
+                        setTransAlphaMethod,
+                        animate = cfg.enableSpringMorph,
+                        overrideState = stateInt
+                    )
+                }
+                res
+            }
+        }
+
+        val subclasses = listOf(
+            "com.oplus.systemui.plugins.qs.customize.view.tile.OplusQSResizeableTileViewOneXOne",
+            "com.oplus.systemui.plugins.qs.customize.view.tile.OplusQSResizeableTileViewTwoXOne",
+            "com.oplus.systemui.plugins.qs.customize.view.tile.OplusQSResizeableTileViewTwoXTwo",
+            "com.oplus.systemui.plugins.qs.customize.view.tile.OplusQSResizeableThreeStageView"
+        )
+        for (subName in subclasses) {
+            val subClass = cl.findClassOrNull(subName) ?: continue
+            val short = subName.substringAfterLast('.')
+            val onDrawableUpdate = subClass.findMethodOrNull(
+                "onDrawableUpdate",
+                List::class.java,
+                Boolean::class.javaPrimitiveType!!
+            )
+            registry.register("qs_sep_drawable_$short", onDrawableUpdate) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val view = chain.thisObject as? View
+                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                    applySplitTileVisuals(view, setDrawableMethod, setTransAlphaMethod, animate = false)
+                }
+                res
+            }
+        }
+    }
+
+    private fun applySplitTileVisuals(
+        tileView: View,
+        setDrawableMethod: Method?,
+        setTransAlphaMethod: Method?,
+        animate: Boolean,
+        overrideState: Int? = null
+    ) {
+        val ctx = tileView.context
+        val scheme = M3ColorScheme.from(ctx)
+        val cfg = ModuleConfig.current
+        val clsName = tileView.javaClass.name
+
+        val stateObj = tileView.getFieldValue<Any>("tileState")
+        val stateInt = overrideState ?: stateObj?.getFieldValue<Int>("state") ?: 1
+
+        val bgView = runCatching {
+            tileView.javaClass.findMethodOrNull("getBg")?.invoke(tileView) as? View
+        }.getOrNull() ?: return
+        val bgWrapper = runCatching {
+            tileView.javaClass.findMethodOrNull("getBgDrawable")?.invoke(tileView) as? Drawable
+        }.getOrNull()
+        val themeWrapper = runCatching {
+            tileView.javaClass.findMethodOrNull("getThemeDrawable")?.invoke(tileView) as? Drawable
+        }.getOrNull()
+        val transitionDrawable = runCatching {
+            tileView.javaClass.findMethodOrNull("getTransitionDrawable")?.invoke(tileView)
+        }.getOrNull()
+
+        tileViewOwners[bgView] = tileView
+        val morph = ensureMorphForBgDual(
+            bgView = bgView,
+            bgWrapper = bgWrapper,
+            themeWrapper = themeWrapper,
+            transitionDrawable = transitionDrawable,
+            setDrawableMethod = setDrawableMethod,
+            setTransAlphaMethod = setTransAlphaMethod,
+            scheme = scheme
+        )
+
+        val isOneXOne = clsName.endsWith("OneXOne")
+        val isThreeStage = clsName.endsWith("ThreeStageView")
+        val isTwoXTwo = clsName.endsWith("TwoXTwo")
+
+        val pressed = tilePressedStates[tileView] == true
+        val (bgColor, fgPrimary, fgSecondary) = when {
+            isThreeStage -> Triple(
+                M3ExpressiveTokens.applySurfaceAlpha(scheme.surfaceContainerHigh, cfg.useTranslucentBlur),
+                scheme.onSurface,
+                scheme.onSurfaceVariant
+            )
+            stateInt == 2 -> Triple(
+                M3ExpressiveTokens.applySurfaceAlpha(scheme.primary, cfg.useTranslucentBlur),
+                scheme.onPrimary,
+                M3ExpressiveTokens.withAlpha(scheme.onPrimary, 0.85f)
+            )
+            stateInt == 0 || stateInt == 101 -> Triple(
+                M3ExpressiveTokens.withAlpha(scheme.surfaceContainer, 0.38f),
+                M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f),
+                M3ExpressiveTokens.withAlpha(scheme.onSurfaceVariant, 0.38f)
+            )
+            else -> Triple(
+                M3ExpressiveTokens.applySurfaceAlpha(scheme.surfaceContainerHigh, cfg.useTranslucentBlur),
+                scheme.onSurface,
+                scheme.onSurfaceVariant
+            )
+        }
+
+        val isActive = stateInt == 2 && !isThreeStage
+        val (targetDp, useFull) = when {
+            pressed -> M3ExpressiveTokens.CORNER_MEDIUM to false
+            isThreeStage -> M3ExpressiveTokens.CORNER_LARGE_INCREASED to false
+            isOneXOne -> (if (isActive) M3ExpressiveTokens.CORNER_LARGE else M3ExpressiveTokens.CORNER_LARGE_INCREASED) to !isActive
+            isTwoXTwo -> (if (isActive) M3ExpressiveTokens.CORNER_LARGE_INCREASED else M3ExpressiveTokens.CORNER_EXTRA_LARGE) to false
+            else -> (if (isActive) M3ExpressiveTokens.CORNER_LARGE_INCREASED else M3ExpressiveTokens.CORNER_EXTRA_LARGE) to !isActive
+        }
+
+        morph.setStateLayerColor(
+            M3ExpressiveTokens.withAlpha(if (isActive) scheme.onPrimary else scheme.onSurface, 0.10f)
+        )
+        morph.setTargetColor(bgColor, animate = animate)
+        morph.setTargetCornerRadius(
+            topPx = M3ExpressiveTokens.dpToPx(ctx, targetDp),
+            topFull = useFull,
+            animate = animate,
+            spec = M3ExpressiveTokens.SPRING_FAST_SPATIAL
+        )
+
+        if (!isOneXOne) {
+            val labelTitle = tileView.getFieldValue<TextSwitcher>("labelTitle")
+            val labelDesc = tileView.getFieldValue<TextSwitcher>("labelDesc")
+            styleTextSwitcher(labelTitle, fgPrimary, bold = cfg.enableEmphasizedType && isActive)
+            styleTextSwitcher(labelDesc, fgSecondary, bold = false)
+        }
+    }
+
+    private fun hookSplitTileLabelsAndIcons(registry: HookRegistry, cl: ClassLoader) {
+        val tileStateClass = cl.findClassOrNull("com.android.systemui.plugins.qs.QSTile\$State")
+
+        // 2x1 & 2x2 inner label color manager
+        val hlLabelMgrClass = cl.findClassOrNull(
+            "com.oplus.systemui.plugins.qs.customize.view.tile.OplusQSHighlightTileViewLabelColorManager"
+        )
+        if (hlLabelMgrClass != null && tileStateClass != null) {
+            val getColorMethod = hlLabelMgrClass.findMethodOrNull(
+                "getColorByTileState",
+                Context::class.java,
+                tileStateClass
+            )
+            registry.register("qs_sep_hl_label_colors", getColorMethod) { chain ->
+                val cfg = ModuleConfig.current
+                val ctx = chain.getArg(0) as? Context
+                if (!cfg.enabled || !cfg.enableControlCenter || ctx == null) {
+                    return@register chain.proceed()
+                }
+                val scheme = M3ColorScheme.from(ctx)
+                val stateInt = chain.getArg(1)?.getFieldValue<Int>("state") ?: 1
+                val (primaryFg, secondaryFg) = when (stateInt) {
+                    2 -> scheme.onPrimary to M3ExpressiveTokens.withAlpha(scheme.onPrimary, 0.85f)
+                    0, 101 -> {
+                        val dis = M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f)
+                        dis to dis
+                    }
+                    else -> scheme.onSurface to scheme.onSurfaceVariant
+                }
+                Pair(ColorStateList.valueOf(primaryFg), ColorStateList.valueOf(secondaryFg))
+            }
+        }
+
+        // Split QS icon view (icon tint + optional circular badge behind icon on 2x1 / 2x2)
+        val qsIconViewClass = cl.findClassOrNull(
+            "com.oplus.systemui.plugins.qs.customize.view.tile.OplusQSIconView"
+        )
+        if (qsIconViewClass != null) {
+            val getBgDrawableMethod = qsIconViewClass.findMethodOrNull("getBgDrawable")
+            val getThemeDrawableMethod = qsIconViewClass.findMethodOrNull("getThemeDrawable")
+            val setDrawableMethod = cl.findClassOrNull(
+                "com.oplus.systemui.qs.base.res.drawable.TileDrawableWrapper"
+            )?.findMethodOrNull("setDrawable", Drawable::class.java)
+
+            registry.register(
+                "qs_sep_icon_drawable",
+                qsIconViewClass.findMethodOrNull("onIconDrawableUpdate", Boolean::class.javaPrimitiveType!!)
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val iconView = chain.thisObject as? View
+                if (iconView != null && cfg.enabled && cfg.enableControlCenter) {
+                    applyM3IconBg(iconView, getBgDrawableMethod, getThemeDrawableMethod, setDrawableMethod, cl)
+                }
+                res
+            }
+
+            registry.register(
+                "qs_sep_icon_attached",
+                qsIconViewClass.findMethodOrNull("onAttachedToWindow")
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val iconView = chain.thisObject as? View
+                if (iconView != null && cfg.enabled && cfg.enableControlCenter) {
+                    applyM3IconBg(iconView, getBgDrawableMethod, getThemeDrawableMethod, setDrawableMethod, cl)
+                }
+                res
+            }
+
+            registry.register(
+                "qs_sep_icon_tint",
+                qsIconViewClass.findMethodOrNull("onIconTintUpdate")
+            ) { chain ->
+                val cfg = ModuleConfig.current
+                val iconView = chain.thisObject as? View
+                if (iconView == null || !cfg.enabled || !cfg.enableControlCenter) {
+                    return@register chain.proceed()
+                }
+                val proxy = iconView.getFieldValue<Any>("iconViewProxy")
+                    ?: return@register chain.proceed()
+                val setTintMethod = proxy.javaClass.findMethodOrNull("setTintList", ColorStateList::class.java)
+                    ?: return@register chain.proceed()
+                val csl = buildTileIconColorStateList(iconView.context, cl)
+                runCatching { setTintMethod.invoke(proxy, csl) }
+                null
+            }
+        }
+
+        // Outer 1x1 tile label under icon
+        val qsLabelClass = cl.findClassOrNull(
+            "com.oplus.systemui.plugins.qs.customize.view.tile.QsLabelView"
+        )
+        if (qsLabelClass != null) {
+            val updateColorMethod = qsLabelClass.findMethodOrNull(
+                "updateColor",
+                Int::class.javaPrimitiveType!!,
+                Boolean::class.javaPrimitiveType!!,
+                Boolean::class.javaPrimitiveType!!
+            )
+            registry.register("qs_sep_outer_label_color", updateColorMethod) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val labelView = chain.thisObject as? View
+                if (labelView != null && cfg.enabled && cfg.enableControlCenter) {
+                    val qsColorState = chain.getArg(0) as? Int ?: 1
+                    val unavailable = chain.getArg(1) as? Boolean ?: false
+                    val tv = labelView.getFieldValue<TextView>("textView") ?: return@register res
+                    val ind = labelView.getFieldValue<ImageView>("indicatorView")
+                    val scheme = M3ColorScheme.from(labelView.context)
+
+                    val useLightOnDarkScrim = isTextNeedLightWhenLight(labelView.context, qsColorState, cl)
+                    val color = when {
+                        useLightOnDarkScrim && unavailable -> Color.parseColor("#61FFFFFF")
+                        useLightOnDarkScrim -> Color.parseColor("#F2FFFFFF")
+                        unavailable -> M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f)
+                        else -> scheme.onSurface
+                    }
+                    tv.setTextColor(color)
+                    if (cfg.enableEmphasizedType) {
+                        tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = false)
+                    }
+                    ind?.imageTintList = ColorStateList.valueOf(color)
+                }
+                res
+            }
+        }
+    }
+
+    private fun applyM3IconBg(
+        iconView: View,
+        getBgDrawableMethod: Method?,
+        getThemeDrawableMethod: Method?,
+        setDrawableMethod: Method?,
+        cl: ClassLoader
+    ) {
+        val showIconBg = iconView.getFieldValue<Boolean>("showIconBg") ?: false
+        if (!showIconBg || setDrawableMethod == null) return
+
+        val scheme = M3ColorScheme.from(iconView.context)
+        val activeFlag = resolveTileViewFlagArray(cl, "Active")
+        val stateDrawable = StateListDrawable().apply {
+            if (activeFlag != null) {
+                addState(
+                    activeFlag,
+                    GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(M3ExpressiveTokens.withAlpha(scheme.onPrimary, 0.18f))
+                    }
+                )
+            }
+            addState(
+                StateSet.WILD_CARD,
+                GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(scheme.surfaceContainerHighest)
+                }
+            )
+        }
+
+        runCatching {
+            getBgDrawableMethod?.invoke(iconView)?.let { setDrawableMethod.invoke(it, stateDrawable) }
+            getThemeDrawableMethod?.invoke(iconView)?.let { setDrawableMethod.invoke(it, stateDrawable) }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Top Quick Entrance, Settings, Multi-User & Edit-Mode Buttons
+    // -------------------------------------------------------------------------
+
+    private fun hookQuickEntranceAndEditButtons(registry: HookRegistry, cl: ClassLoader) {
+        val setDrawableMethod = cl.findClassOrNull(
+            "com.oplus.systemui.qs.base.res.drawable.TileDrawableWrapper"
+        )?.findMethodOrNull("setDrawable", Drawable::class.java)
+
+        val proxyNames = listOf(
+            "com.oplus.systemui.qs.base.background.BaseBackgroundProxy",
+            "com.oplus.systemui.plugins.qs.quickentrance.QuickEntranceItemViewBackgroundProxy"
+        )
+        for (proxyName in proxyNames) {
+            val proxyClass = cl.findClassOrNull(proxyName) ?: continue
+            val short = proxyName.substringAfterLast('.')
+            val refreshMethod = proxyClass.findMethodOrNull("refreshViewBackground")
+            registry.register("qs_btn_proxy_$short", refreshMethod) { chain ->
+                val cfg = ModuleConfig.current
+                if (!cfg.enabled || !cfg.enableControlCenter) {
+                    return@register chain.proceed()
+                }
+                val proxy = chain.thisObject ?: return@register chain.proceed()
+                val bgView = proxy.getFieldValue<View>("bgView") ?: return@register chain.proceed()
+                val bgWrapper = proxy.getFieldValue<Drawable>("bgDrawable")
+                val scheme = M3ColorScheme.from(bgView.context)
+
+                val morph = ensureMorphForBg(bgView, bgWrapper, setDrawableMethod, scheme)
+                bgView.background = bgWrapper ?: morph
+                bgView.clipToOutline = false
+                morph.setStateLayerColor(M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.10f))
+                morph.setTargetColor(
+                    M3ExpressiveTokens.applySurfaceAlpha(scheme.surfaceContainerHigh, cfg.useTranslucentBlur),
+                    animate = false
+                )
+                morph.setTargetCornerRadius(
+                    topPx = M3ExpressiveTokens.dpToPx(bgView.context, M3ExpressiveTokens.CORNER_LARGE_INCREASED),
+                    topFull = true,
+                    animate = false
+                )
+
+                when (bgView) {
+                    is ImageView -> bgView.imageTintList = ColorStateList.valueOf(scheme.onSurface)
+                    is TextView -> {
+                        bgView.setTextColor(scheme.onSurface)
+                        if (cfg.enableEmphasizedType) {
+                            bgView.typeface = M3ExpressiveTokens.emphasizedTypeface(bgView.typeface, bold = true)
+                        }
+                    }
+                    is ViewGroup -> {
+                        for (i in 0 until bgView.childCount) {
+                            when (val child = bgView.getChildAt(i)) {
+                                is TextView -> {
+                                    child.setTextColor(scheme.onSurface)
+                                    if (cfg.enableEmphasizedType) {
+                                        child.typeface = M3ExpressiveTokens.emphasizedTypeface(child.typeface, bold = true)
+                                    }
+                                }
+                                is ImageView -> child.imageTintList = ColorStateList.valueOf(scheme.onSurface)
+                            }
+                        }
+                    }
+                }
+                null
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Detail & Scenario Tiles
+    // -------------------------------------------------------------------------
+
+    private fun hookDetailAndScenarioTiles(registry: HookRegistry, cl: ClassLoader) {
+        val detailBaseClass = cl.findClassOrNull(
+            "com.oplus.systemui.qs.slider.detail.widget.QsDetailTileBaseView"
+        ) ?: return
+        val tileStateClass = cl.findClassOrNull("com.android.systemui.plugins.qs.QSTile\$State")
+        val setDrawableMethod = cl.findClassOrNull(
+            "com.oplus.systemui.qs.base.res.drawable.TileDrawableWrapper"
+        )?.findMethodOrNull("setDrawable", Drawable::class.java)
+
+        if (tileStateClass != null) {
+            registry.register(
+                "qs_detail_handle_state",
+                detailBaseClass.findMethodOrNull("access\$handleStateChanged", detailBaseClass, tileStateClass)
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val view = chain.getArg(0) as? View
+                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                    val stateInt = chain.getArg(1)?.getFieldValue<Int>("state")
+                    styleDetailTile(view, setDrawableMethod, animate = cfg.enableSpringMorph, overrideState = stateInt, cl = cl)
+                }
+                res
+            }
+        }
+
+        val detailClasses = listOf(
+            "com.oplus.systemui.qs.slider.detail.widget.SepQsDetailTileView",
+            "com.oplus.systemui.qs.slider.detail.widget.StdQsDetailTileView",
+            "com.oplus.systemui.qs.scenario.ui.template.ScenarioTileViewBase"
+        )
+        for (clsName in detailClasses) {
+            val cls = cl.findClassOrNull(clsName) ?: continue
+            val short = clsName.substringAfterLast('.')
+            registry.register("qs_detail_drawable_$short", cls.findMethodOrNull("onDrawableUpdate")) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val view = chain.thisObject as? View
+                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                    styleDetailTile(view, setDrawableMethod, animate = false, overrideState = null, cl = cl)
+                }
+                res
+            }
+            registry.register("qs_detail_tint_$short", cls.findMethodOrNull("updateIconTint")) { chain ->
+                val cfg = ModuleConfig.current
+                val view = chain.thisObject as? View
+                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                    val proxy = view.getFieldValue<Any>("iconViewProxy")
+                    val setTint = proxy?.javaClass?.findMethodOrNull("setTintList", ColorStateList::class.java)
+                    if (proxy != null && setTint != null) {
+                        runCatching { setTint.invoke(proxy, buildTileIconColorStateList(view.context, cl)) }
+                        return@register null
+                    }
+                }
+                chain.proceed()
+            }
+        }
+    }
+
+    private fun styleDetailTile(
+        tileView: View,
+        setDrawableMethod: Method?,
+        animate: Boolean,
+        overrideState: Int?,
+        cl: ClassLoader
+    ) {
+        val ctx = tileView.context
+        val scheme = M3ColorScheme.from(ctx)
+        val cfg = ModuleConfig.current
+        val ivBg = tileView.getFieldValue<View>("ivBg") ?: return
+        val bgWrapper = tileView.getFieldValue<Drawable>("bgDrawable")
+        val stateInt = overrideState
+            ?: tileView.getFieldValue<Any>("state")?.getFieldValue<Int>("state")
+            ?: tileView.getFieldValue<Int>("tileIconState")
+            ?: 1
+
+        tileViewOwners[ivBg] = tileView
+        val morph = ensureMorphForBg(ivBg, bgWrapper, setDrawableMethod, scheme)
+        val (bgColor, _, isSquare) = resolveTileStateColors(scheme, cfg, stateInt, inactiveUsesVariant = true)
+
+        morph.setStateLayerColor(
+            M3ExpressiveTokens.withAlpha(if (stateInt == 2) scheme.onPrimary else scheme.onSurface, 0.10f)
+        )
+        morph.setTargetColor(bgColor, animate = animate)
+        morph.setTargetCornerRadius(
+            topPx = M3ExpressiveTokens.dpToPx(
+                ctx,
+                if (tilePressedStates[tileView] == true) M3ExpressiveTokens.CORNER_MEDIUM
+                else if (isSquare) M3ExpressiveTokens.CORNER_LARGE
+                else M3ExpressiveTokens.CORNER_LARGE_INCREASED
+            ),
+            topFull = tilePressedStates[tileView] != true && !isSquare,
+            animate = animate,
+            spec = M3ExpressiveTokens.SPRING_FAST_SPATIAL
+        )
+
+        val proxy = tileView.getFieldValue<Any>("iconViewProxy")
+        val setTint = proxy?.javaClass?.findMethodOrNull("setTintList", ColorStateList::class.java)
+        if (proxy != null && setTint != null) {
+            runCatching { setTint.invoke(proxy, buildTileIconColorStateList(ctx, cl)) }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Universal Press Shape Morphing via PressFeedbackHelper
+    // -------------------------------------------------------------------------
+
+    private fun hookUniversalPressMorph(registry: HookRegistry, cl: ClassLoader) {
+        val feedbackClass = cl.findClassOrNull(
+            "com.oplus.systemui.qs.base.tile.PressFeedbackHelper\$QsTilePressFeedback"
+        ) ?: return
+        val onTouch = feedbackClass.findMethodOrNull("onTouch", View::class.java, MotionEvent::class.java)
+        registry.register("qs_universal_press_morph", onTouch) { chain ->
+            val cfg = ModuleConfig.current
+            val touchedView = chain.getArg(0) as? View
+            val event = chain.getArg(1) as? MotionEvent
+            if (touchedView != null && event != null && cfg.enabled && cfg.enableControlCenter) {
+                dispatchUniversalMorphForView(touchedView, event, cfg.enableSpringMorph)
+            }
+            chain.proceed()
+        }
+    }
+
+    private fun dispatchUniversalMorphForView(touchedView: View, event: MotionEvent, animate: Boolean) {
+        val action = event.actionMasked
+        if (action != MotionEvent.ACTION_DOWN &&
+            action != MotionEvent.ACTION_UP &&
+            action != MotionEvent.ACTION_CANCEL
+        ) {
+            return
+        }
+
+        // Case 1: direct background-registered button (e.g. QuickEntrance / Edit buttons)
+        val directMorph = tileMorphDrawables[touchedView]
+        if (directMorph != null && tileViewOwners[touchedView] == null) {
+            val isDown = action == MotionEvent.ACTION_DOWN
+            directMorph.setPressedLayer(isDown)
+            directMorph.setTargetCornerRadius(
+                topPx = M3ExpressiveTokens.dpToPx(
+                    touchedView.context,
+                    if (isDown) M3ExpressiveTokens.CORNER_SMALL else M3ExpressiveTokens.CORNER_LARGE_INCREASED
+                ),
+                topFull = !isDown,
+                animate = animate,
+                spec = M3ExpressiveTokens.SPRING_FAST_SPATIAL
+            )
+            return
+        }
+
+        // Case 2: Split QS Resizeable tile or Detail tile
+        var current: View? = touchedView
+        while (current != null) {
+            val name = current.javaClass.name
+            if (name.contains("OplusQSResizeable")) {
+                val bgView = runCatching {
+                    current.javaClass.findMethodOrNull("getBg")?.invoke(current) as? View
+                }.getOrNull() ?: return
+                val morph = tileMorphDrawables[bgView] ?: return
+                val stateInt = current.getFieldValue<Any>("tileState")?.getFieldValue<Int>("state") ?: 1
+                val isThreeStage = name.endsWith("ThreeStageView")
+                val isTwoXTwo = name.endsWith("TwoXTwo")
+                val isOneXOne = name.endsWith("OneXOne")
+                val isActive = stateInt == 2 && !isThreeStage
+                val isDown = action == MotionEvent.ACTION_DOWN
+                tilePressedStates[current] = isDown
+                morph.setPressedLayer(isDown)
+                val (restDp, restFull) = when {
+                    isThreeStage -> M3ExpressiveTokens.CORNER_LARGE_INCREASED to false
+                    isOneXOne -> (if (isActive) M3ExpressiveTokens.CORNER_LARGE else M3ExpressiveTokens.CORNER_LARGE_INCREASED) to !isActive
+                    isTwoXTwo -> (if (isActive) M3ExpressiveTokens.CORNER_LARGE_INCREASED else M3ExpressiveTokens.CORNER_EXTRA_LARGE) to false
+                    else -> (if (isActive) M3ExpressiveTokens.CORNER_LARGE_INCREASED else M3ExpressiveTokens.CORNER_EXTRA_LARGE) to !isActive
+                }
+                morph.setTargetCornerRadius(
+                    topPx = M3ExpressiveTokens.dpToPx(
+                        current.context,
+                        if (isDown) M3ExpressiveTokens.CORNER_MEDIUM else restDp
+                    ),
+                    topFull = !isDown && restFull,
+                    animate = animate,
+                    spec = M3ExpressiveTokens.SPRING_FAST_SPATIAL
+                )
+                return
+            }
+            if (name.contains("QsDetailTile") || name.contains("ScenarioTile")) {
+                val ivBg = current.getFieldValue<View>("ivBg") ?: return
+                val morph = tileMorphDrawables[ivBg] ?: return
+                val stateInt = current.getFieldValue<Any>("state")?.getFieldValue<Int>("state") ?: 1
+                val isActive = stateInt == 2
+                val isDown = action == MotionEvent.ACTION_DOWN
+                tilePressedStates[current] = isDown
+                morph.setPressedLayer(isDown)
+                morph.setTargetCornerRadius(
+                    topPx = M3ExpressiveTokens.dpToPx(
+                        current.context,
+                        if (isDown) M3ExpressiveTokens.CORNER_MEDIUM
+                        else if (isActive) M3ExpressiveTokens.CORNER_LARGE
+                        else M3ExpressiveTokens.CORNER_LARGE_INCREASED
+                    ),
+                    topFull = !isDown && !isActive,
+                    animate = animate,
+                    spec = M3ExpressiveTokens.SPRING_FAST_SPATIAL
+                )
+                return
+            }
+            current = current.parent as? View
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Resource Pools & Spotlight Suppression
+    // -------------------------------------------------------------------------
 
     private fun hookResPoolsAndSpotlight(registry: HookRegistry, cl: ClassLoader) {
         val colorStateClass = cl.findClassOrNull(
@@ -442,6 +1072,10 @@ object ControlCenterHook {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Brightness & Volume Sliders
+    // -------------------------------------------------------------------------
+
     private fun hookQsSliders(registry: HookRegistry, cl: ClassLoader) {
         val baseLayoutClass = cl.findClassOrNull(
             "com.oplus.systemui.qs.base.seek.OplusQsBaseToggleSliderLayout"
@@ -499,7 +1133,6 @@ object ControlCenterHook {
         val radius = M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE)
             .coerceAtMost(min(rect.width(), rect.height()) / 2f)
 
-        // Inactive track
         sliderPaint.color = M3ExpressiveTokens.applySurfaceAlpha(
             scheme.secondaryContainer,
             cfg.useTranslucentBlur
@@ -539,7 +1172,6 @@ object ControlCenterHook {
             canvas.restore()
         }
 
-        // M3 handle indicator (4dp pill) near progress top
         val handleHeight = M3ExpressiveTokens.dpToPx(ctx, 4f)
         val handleMargin = M3ExpressiveTokens.dpToPx(ctx, 8f)
         val handleY = activeTop.coerceIn(rect.top + handleHeight, rect.bottom - handleHeight)
@@ -554,7 +1186,6 @@ object ControlCenterHook {
             canvas.drawRoundRect(handleRect, handleHeight / 2f, handleHeight / 2f, sliderPaint)
         }
 
-        // Top end stop indicator (3:1 contrast anchor per M3 accessibility spec)
         if (fraction < 0.92f) {
             val dotRadius = M3ExpressiveTokens.dpToPx(ctx, 2f)
             val dotCy = rect.top + M3ExpressiveTokens.dpToPx(ctx, 10f)
@@ -583,6 +1214,10 @@ object ControlCenterHook {
             parent = parent.parent
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Media Panel
+    // -------------------------------------------------------------------------
 
     private fun hookMediaPanel(registry: HookRegistry, cl: ClassLoader) {
         val baseMediaClass = cl.findClassOrNull(
@@ -620,15 +1255,28 @@ object ControlCenterHook {
 
     private fun styleMediaPanel(
         panel: View,
-        setDrawableMethod: java.lang.reflect.Method?,
+        setDrawableMethod: Method?,
         cfg: ModuleConfig
     ) {
         val ctx = panel.context
         val scheme = M3ColorScheme.from(ctx)
         val bgView = panel.getFieldValue<View>("bg")
         val bgWrapper = panel.getFieldValue<Drawable>("bgDrawable")
+        val themeWrapper = panel.getFieldValue<Drawable>("themeBgDrawable")
+        val transitionDrawable = panel.getFieldValue<Any>("transitionDrawable")
+        val setTransAlphaMethod = transitionDrawable?.javaClass
+            ?.findMethodOrNull("setTransitionAlpha", Int::class.javaPrimitiveType!!)
+
         if (bgView != null) {
-            val morph = ensureMorphForBg(bgView, bgWrapper, setDrawableMethod, scheme)
+            val morph = ensureMorphForBgDual(
+                bgView = bgView,
+                bgWrapper = bgWrapper,
+                themeWrapper = themeWrapper,
+                transitionDrawable = transitionDrawable,
+                setDrawableMethod = setDrawableMethod,
+                setTransAlphaMethod = setTransAlphaMethod,
+                scheme = scheme
+            )
             morph.setTargetColor(
                 M3ExpressiveTokens.applySurfaceAlpha(scheme.surfaceContainerHigh, cfg.useTranslucentBlur),
                 animate = false
@@ -676,10 +1324,37 @@ object ControlCenterHook {
         tintViewTree(panel.getFieldValue("mediaOutputBtn"), scheme.primary)
     }
 
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private fun resolveTileStateColors(
+        scheme: M3ColorScheme,
+        cfg: ModuleConfig,
+        stateInt: Int,
+        inactiveUsesVariant: Boolean
+    ): Triple<Int, Int, Boolean> = when (stateInt) {
+        2 -> Triple(
+            M3ExpressiveTokens.applySurfaceAlpha(scheme.primary, cfg.useTranslucentBlur),
+            scheme.onPrimary,
+            true
+        )
+        0, 101 -> Triple(
+            M3ExpressiveTokens.withAlpha(scheme.surfaceContainer, 0.38f),
+            M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f),
+            false
+        )
+        else -> Triple(
+            M3ExpressiveTokens.applySurfaceAlpha(scheme.surfaceContainerHigh, cfg.useTranslucentBlur),
+            if (inactiveUsesVariant) scheme.onSurfaceVariant else scheme.onSurface,
+            false
+        )
+    }
+
     private fun ensureMorphForBg(
         bgView: View,
         bgWrapper: Drawable?,
-        setDrawableMethod: java.lang.reflect.Method?,
+        setDrawableMethod: Method?,
         scheme: M3ColorScheme
     ): ExpressiveMorphDrawable {
         val existing = tileMorphDrawables[bgView]
@@ -705,6 +1380,30 @@ object ControlCenterHook {
                 .onFailure { bgView.background = morph }
         } else {
             bgView.background = morph
+        }
+        return morph
+    }
+
+    private fun ensureMorphForBgDual(
+        bgView: View,
+        bgWrapper: Drawable?,
+        themeWrapper: Drawable?,
+        transitionDrawable: Any?,
+        setDrawableMethod: Method?,
+        setTransAlphaMethod: Method?,
+        scheme: M3ColorScheme
+    ): ExpressiveMorphDrawable {
+        val morph = ensureMorphForBg(bgView, bgWrapper, setDrawableMethod, scheme)
+        if (themeWrapper != null && setDrawableMethod != null) {
+            runCatching {
+                val wrapped = themeWrapper.javaClass.findMethodOrNull("getDrawable")?.invoke(themeWrapper)
+                if (wrapped !== morph) {
+                    setDrawableMethod.invoke(themeWrapper, morph)
+                }
+            }
+        }
+        if (transitionDrawable != null && setTransAlphaMethod != null) {
+            runCatching { setTransAlphaMethod.invoke(transitionDrawable, 255) }
         }
         return morph
     }
@@ -741,6 +1440,56 @@ object ControlCenterHook {
                     spec = M3ExpressiveTokens.SPRING_FAST_SPATIAL
                 )
             }
+        }
+    }
+
+    private fun buildTileIconColorStateList(ctx: Context, cl: ClassLoader): ColorStateList {
+        val scheme = M3ColorScheme.from(ctx)
+        val active = resolveTileViewFlagArray(cl, "Active") ?: intArrayOf(android.R.attr.state_active)
+        val inoperable = resolveTileViewFlagArray(cl, "Inoperable") ?: intArrayOf(android.R.attr.state_enabled)
+        val inactive = resolveTileViewFlagArray(cl, "Inactive") ?: intArrayOf(-android.R.attr.state_active)
+        val unavailable = resolveTileViewFlagArray(cl, "Unavailable") ?: intArrayOf(-android.R.attr.state_enabled)
+
+        return ColorStateList(
+            arrayOf(active, inoperable, inactive, unavailable, StateSet.WILD_CARD),
+            intArrayOf(
+                scheme.onPrimary,
+                M3ExpressiveTokens.withAlpha(scheme.onPrimary, 0.50f),
+                scheme.onSurfaceVariant,
+                M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f),
+                scheme.onSurfaceVariant
+            )
+        )
+    }
+
+    private fun resolveTileViewFlagArray(cl: ClassLoader, entryName: String): IntArray? {
+        return runCatching {
+            val flagClass = cl.findClassOrNull("com.oplus.systemui.qs.base.res.model.TileViewFlag")
+                ?: return null
+            val entry = flagClass.findFieldOrNull(entryName)?.get(null) ?: return null
+            flagClass.findMethodOrNull("getFlag")?.invoke(entry) as? IntArray
+        }.getOrNull()
+    }
+
+    private fun isTextNeedLightWhenLight(ctx: Context, qsColorState: Int, cl: ClassLoader): Boolean {
+        return runCatching {
+            val utilClass = cl.findClassOrNull("com.oplus.systemui.qs.base.util.QsColorUtil")
+                ?: return false
+            val m = utilClass.findMethodOrNull(
+                "isTextNeedUseLightColorWhenLight",
+                Context::class.java,
+                Int::class.javaPrimitiveType!!
+            ) ?: return false
+            (m.invoke(null, ctx, qsColorState) as? Boolean) ?: false
+        }.getOrDefault(false)
+    }
+
+    private fun styleTextSwitcher(switcher: TextSwitcher?, color: Int, bold: Boolean) {
+        if (switcher == null) return
+        for (i in 0 until switcher.childCount) {
+            val tv = switcher.getChildAt(i) as? TextView ?: continue
+            tv.setTextColor(color)
+            tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = bold)
         }
     }
 
