@@ -47,6 +47,13 @@ object QsVerticalSliderHook {
         var separatorAnimator: ValueAnimator? = null
     )
 
+    private data class IconMotionState(
+        var initialized: Boolean = false,
+        var floatProgress: Float = 0f,
+        var targetFloatProgress: Float = Float.NaN,
+        var animator: ValueAnimator? = null
+    )
+
     private const val LARGE_RADIUS_DP = 20f
     private const val SMALL_RADIUS_DP = 4f
     private const val HORIZONTAL_INSET_DP = 2f
@@ -54,11 +61,14 @@ object QsVerticalSliderHook {
     private const val SEPARATOR_HEIGHT_DP = 4f
     private const val SEPARATOR_PRESSED_HEIGHT_DP = 2f
     private const val SEPARATOR_OVERHANG_DP = 1.5f
+    private const val ICON_FLOAT_DISTANCE_DP = 4f
     private const val PRESS_ANIM_DURATION_MS = 180L
+    private const val ICON_FLOAT_ANIM_DURATION_MS = 200L
     private const val LOW_PROGRESS_THRESHOLD = 0.327f
 
     private val PRESS_INTERPOLATOR = PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f)
     private val sliderStates = WeakHashMap<View, SliderRuntimeState>()
+    private val iconMotionStates = WeakHashMap<View, IconMotionState>()
     private val iconOverrideColors = WeakHashMap<View, Int>()
     private val applyingIconColor = ThreadLocal<Boolean>()
 
@@ -178,7 +188,7 @@ object QsVerticalSliderHook {
             registry.registerAll("qs_vslider_icon_draw_$short", cls.findAllMethodsNamed("onDraw")) { chain ->
                 val cfg = ModuleConfig.current
                 val view = chain.thisObject as? View
-                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                if (view != null && cls.isInstance(view) && cfg.enabled && cfg.enableControlCenter) {
                     enforceIconColorIfNeeded(view)
                 }
                 chain.proceed()
@@ -190,7 +200,9 @@ object QsVerticalSliderHook {
                     val res = chain.proceed()
                     val cfg = ModuleConfig.current
                     val view = chain.thisObject as? View
-                    if (view != null && cfg.enabled && cfg.enableControlCenter && applyingIconColor.get() != true) {
+                    if (view != null && cls.isInstance(view) && cfg.enabled && cfg.enableControlCenter &&
+                        applyingIconColor.get() != true
+                    ) {
                         enforceIconColorIfNeeded(view)
                     }
                     res
@@ -210,7 +222,7 @@ object QsVerticalSliderHook {
         if (segRect.width() <= 0f || segRect.height() <= 0f) return
 
         val fraction = resolveProgressFraction(view)
-        val (bgColor, activeColor) = resolveSliderColors(view)
+        val (bgColor, activeColor) = resolveSliderColors(view, useTranslucentBlur)
 
         val pressFrac = resolveSeparatorPressProgress(view, isPressedOrDragging(view))
         val restH = dp(view, SEPARATOR_HEIGHT_DP)
@@ -263,39 +275,77 @@ object QsVerticalSliderHook {
             canvas.drawRoundRect(sepRect, sepR, sepR, sepPaint)
         }
 
-        updateSiblingToggleIconContrast(view, fraction)
+        updateSiblingToggleIcon(view, fraction, sepRect.top, activeColor, bgColor)
     }
 
-    private fun updateSiblingToggleIconContrast(slider: View, fraction: Float) {
+    private fun updateSiblingToggleIcon(
+        slider: View,
+        fraction: Float,
+        sepTopY: Float,
+        activeColor: Int,
+        bgColor: Int
+    ) {
         val parent = slider.parent as? ViewGroup ?: return
         val toggleView = runCatching {
             parent.javaClass.findMethodOrNull("getToggleView")?.invoke(parent) as? View
         }.getOrNull() ?: return
 
-        val lowProgressBlend = if (fraction >= LOW_PROGRESS_THRESHOLD) {
-            0f
-        } else {
-            ((LOW_PROGRESS_THRESHOLD - fraction) / LOW_PROGRESS_THRESHOLD).coerceIn(0f, 1f)
+        if (toggleView.width <= 0 || toggleView.height <= 0) {
+            toggleView.post { slider.postInvalidateOnAnimation() }
+            return
         }
+
+        disableAncestorClipping(toggleView)
+        val isLow = fraction <= LOW_PROGRESS_THRESHOLD
+        val floatOffsetY = (((slider.top + sepTopY) - dp(slider, ICON_FLOAT_DISTANCE_DP)) -
+            toggleView.height) - toggleView.top
+        val floatFrac = resolveIconFloatProgress(toggleView, slider, isLow)
+        val targetTranslationY = floatOffsetY * floatFrac
+        if (toggleView.translationY != targetTranslationY) {
+            toggleView.translationY = targetTranslationY
+        }
+
         val ctx = toggleView.context
-        val isNight = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        val normalColor = if (isNight) {
+        val normalColor = if (Color.luminance(activeColor) > 0.52f) {
             resolveAndroidColor(ctx, "system_accent1_800", Color.rgb(37, 49, 73))
         } else {
             resolveAndroidColor(ctx, "system_accent1_0", Color.WHITE)
         }
-        val lowColor = if (isNight) {
-            resolveAndroidColor(ctx, "system_neutral1_50", Color.rgb(248, 249, 255))
-        } else {
+        val lowColor = if (Color.luminance(bgColor) > 0.52f) {
             resolveAndroidColor(ctx, "system_neutral1_800", Color.rgb(45, 48, 56))
+        } else {
+            resolveAndroidColor(ctx, "system_neutral1_50", Color.rgb(248, 249, 255))
         }
-        val targetColor = ArgbEvaluator().evaluate(lowProgressBlend, normalColor, lowColor) as Int
+        val targetColor = ArgbEvaluator().evaluate(floatFrac, normalColor, lowColor) as Int
         val prev = iconOverrideColors[toggleView]
         if (prev != targetColor) {
             iconOverrideColors[toggleView] = targetColor
             enforceIconColor(toggleView, targetColor)
         }
+    }
+
+    private fun resolveIconFloatProgress(toggleView: View, slider: View, isLow: Boolean): Float {
+        val st = iconMotionStates[toggleView] ?: IconMotionState().also { iconMotionStates[toggleView] = it }
+        val target = if (isLow) 1f else 0f
+        if (!st.initialized) {
+            st.initialized = true
+            st.targetFloatProgress = target
+            st.floatProgress = target
+            return target
+        }
+        if (st.targetFloatProgress == target) return st.floatProgress
+        st.animator?.cancel()
+        st.targetFloatProgress = target
+        st.animator = ValueAnimator.ofFloat(st.floatProgress, target).apply {
+            duration = ICON_FLOAT_ANIM_DURATION_MS
+            interpolator = PRESS_INTERPOLATOR
+            addUpdateListener { anim ->
+                st.floatProgress = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                slider.postInvalidateOnAnimation()
+            }
+            start()
+        }
+        return st.floatProgress
     }
 
     private fun enforceIconColorIfNeeded(view: View) {
@@ -307,21 +357,46 @@ object QsVerticalSliderHook {
     private fun enforceIconColor(view: View, color: Int) {
         applyingIconColor.set(true)
         try {
-            if (view is ImageView) {
-                view.setColorFilter(color, PorterDuff.Mode.SRC_IN)
+            val appliedTwoArg = runCatching {
+                val m = view.javaClass.findMethodOrNull(
+                    "setIconColorFilter",
+                    Int::class.javaPrimitiveType!!,
+                    PorterDuff.Mode::class.java
+                ) ?: return@runCatching false
+                m.invoke(view, color, PorterDuff.Mode.SRC_IN)
+                true
+            }.getOrDefault(false)
+
+            val appliedOneArg = if (!appliedTwoArg) {
+                runCatching {
+                    val m = view.javaClass.findMethodOrNull(
+                        "setIconColorFilter",
+                        Int::class.javaPrimitiveType!!
+                    ) ?: return@runCatching false
+                    m.invoke(view, color)
+                    true
+                }.getOrDefault(false)
+            } else {
+                false
             }
-            var cls: Class<*>? = view.javaClass
-            while (cls != null && cls != View::class.java) {
-                for (f in cls.declaredFields) {
-                    if (!Modifier.isStatic(f.modifiers) && Drawable::class.java.isAssignableFrom(f.type)) {
-                        runCatching {
-                            f.isAccessible = true
-                            val d = f.get(view) as? Drawable ?: return@runCatching
-                            d.setColorFilter(color, PorterDuff.Mode.SRC_IN)
+
+            if (!appliedTwoArg && !appliedOneArg) {
+                if (view is ImageView) {
+                    view.setColorFilter(color, PorterDuff.Mode.SRC_IN)
+                }
+                var cls: Class<*>? = view.javaClass
+                while (cls != null && cls != View::class.java) {
+                    for (f in cls.declaredFields) {
+                        if (!Modifier.isStatic(f.modifiers) && Drawable::class.java.isAssignableFrom(f.type)) {
+                            runCatching {
+                                f.isAccessible = true
+                                val d = f.get(view) as? Drawable ?: return@runCatching
+                                d.setColorFilter(color, PorterDuff.Mode.SRC_IN)
+                            }
                         }
                     }
+                    cls = cls.superclass
                 }
-                cls = cls.superclass
             }
             view.invalidate()
         } finally {
@@ -329,7 +404,7 @@ object QsVerticalSliderHook {
         }
     }
 
-    private fun resolveSliderColors(view: View): Pair<Int, Int> {
+    private fun resolveSliderColors(view: View, useTranslucentBlur: Boolean): Pair<Int, Int> {
         val ctx = view.context
         val isNight = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -342,6 +417,23 @@ object QsVerticalSliderHook {
             resolveAndroidColor(ctx, "system_accent1_300", Color.rgb(170, 190, 255))
         } else {
             resolveAndroidColor(ctx, "system_accent1_600", Color.rgb(88, 94, 146))
+        }
+
+        if (!useTranslucentBlur) {
+            val progResId = ctx.resources.getIdentifier(
+                "status_bar_qs_brightness_slider_progress_color",
+                "color",
+                ctx.packageName
+            )
+            if (progResId != 0) {
+                val resColor = runCatching { ctx.getColor(progResId) }.getOrNull()
+                if (resColor != null && Color.alpha(resColor) == 255 &&
+                    (isNight || Color.luminance(resColor) < 0.85f)
+                ) {
+                    activeCol = resColor
+                }
+            }
+            return bgCol to activeCol
         }
 
         val nativeBg = view.getFieldValue<Int>("mBackgroundColor")

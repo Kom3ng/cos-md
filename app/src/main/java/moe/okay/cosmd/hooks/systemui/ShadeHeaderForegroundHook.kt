@@ -72,7 +72,7 @@ object ShadeHeaderForegroundHook {
         }
         val battery = header.getFieldValue<Any>("mBatteryView") ?: return
         runCatching {
-            battery.javaClass.findAllMethodsNamed("onDarkChanged").firstOrNull()
+            battery.javaClass.findAllMethodsNamed("onDarkChanged", includeSuperclasses = true).firstOrNull()
                 ?.invoke(battery, ArrayList<Any>(), 0.0f, fgColor)
         }
     }
@@ -139,7 +139,9 @@ object ShadeHeaderForegroundHook {
             val res = chain.proceed()
             val cfg = ModuleConfig.current
             val tv = chain.thisObject as? TextView
-            if (tv != null && cfg.enabled && cfg.enableControlCenter && !isNightMode(tv.context)) {
+            if (tv != null && carrierCls.isInstance(tv) &&
+                cfg.enabled && cfg.enableControlCenter && !isNightMode(tv.context)
+            ) {
                 val fg = systemForegroundColor(tv.context, night = false)
                 if (tv.currentTextColor != fg) {
                     tv.setTextColor(fg)

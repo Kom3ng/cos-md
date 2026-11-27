@@ -31,7 +31,15 @@ internal fun Class<*>.findMethodOrNull(
     return null
 }
 
-internal fun Class<*>.findAllMethodsNamed(name: String): List<Method> {
+internal fun Class<*>.findAllMethodsNamed(
+    name: String,
+    includeSuperclasses: Boolean = false
+): List<Method> {
+    if (!includeSuperclasses) {
+        return declaredMethods
+            .filter { it.name == name }
+            .onEach { it.isAccessible = true }
+    }
     val results = ArrayList<Method>()
     var current: Class<*>? = this
     while (current != null && current != Any::class.java) {

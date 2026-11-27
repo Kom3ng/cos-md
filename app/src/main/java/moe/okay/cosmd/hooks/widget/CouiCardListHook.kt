@@ -16,24 +16,21 @@ import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ImageView
 import android.widget.TextView
 import moe.okay.cosmd.config.ModuleConfig
 import moe.okay.cosmd.hooks.HookRegistry
-import moe.okay.cosmd.hooks.findAllMethodsNamed
 import moe.okay.cosmd.hooks.findClassOrNull
 import moe.okay.cosmd.hooks.findMethodOrNull
 import moe.okay.cosmd.hooks.getFieldValue
 import moe.okay.cosmd.hooks.setFieldValue
-import moe.okay.cosmd.theme.ExpressiveMorphDrawable
 import moe.okay.cosmd.theme.M3ColorScheme
 import moe.okay.cosmd.theme.M3ExpressiveTokens
 import java.util.WeakHashMap
 
 /**
- * Global Material 3 Expressive segmented card, divider suppression, preference folding,
- * and Wi-Fi operate pill styling for COUI apps (`com.android.settings`,
- * `com.oplus.wirelesssettings`, `com.oplus.notificationmanager`, `com.oplus.battery`, etc.).
+ * Global Material 3 Expressive segmented card, divider suppression, and preference folding
+ * for COUI apps (`com.android.settings`, `com.oplus.wirelesssettings`,
+ * `com.oplus.notificationmanager`, `com.oplus.battery`, etc.).
  *
  * Strictly zero `androidx.*` imports.
  */
@@ -50,13 +47,11 @@ object CouiCardListHook {
     private const val CARD_GAP_DP = 2f
 
     private val cardMetaMap = WeakHashMap<View, CardMeta>()
-    private val operateMorphs = WeakHashMap<View, ExpressiveMorphDrawable>()
 
     fun install(registry: HookRegistry, cl: ClassLoader) {
         hookCardListLayout(registry, cl)
         hookDividerSuppression(registry, cl)
         hookPreferenceMeasure(registry, cl)
-        hookWifiOperateItemView(registry, cl)
         registry.logInfo("CouiCardListHook installed")
     }
 
@@ -105,9 +100,14 @@ object CouiCardListHook {
         }
     }
 
+    private fun hasTxtContent(view: View): Boolean {
+        val id = view.resources.getIdentifier("txt_content", "id", view.context.packageName)
+        return id != 0 && view.findViewById<View>(id) != null
+    }
+
     private fun applySegmentedGap(view: View, pos: Int) {
         val lp = view.layoutParams as? ViewGroup.MarginLayoutParams ?: return
-        val targetBottom = if (pos == 1 || pos == 2) {
+        val targetBottom = if (!hasTxtContent(view) && (pos == 1 || pos == 2)) {
             M3ExpressiveTokens.dpToPxInt(view.context, CARD_GAP_DP)
         } else {
             0
@@ -172,7 +172,7 @@ object CouiCardListHook {
         val activityName = findActivityName(ctx)
         val isSavedWlan = activityName?.contains("SavedWlanActivity") == true
         val largeR = M3ExpressiveTokens.dpToPx(ctx, LARGE_RADIUS_DP)
-        val smallR = if (isSavedWlan) 0f else M3ExpressiveTokens.dpToPx(ctx, SMALL_RADIUS_DP)
+        val smallR = if (hasTxtContent(view) || isSavedWlan) 0f else M3ExpressiveTokens.dpToPx(ctx, SMALL_RADIUS_DP)
 
         val path = view.getFieldValue<Path>("mPath") ?: return
         val rect = view.getFieldValue<RectF>("mCardRect") ?: return
@@ -285,60 +285,6 @@ object CouiCardListHook {
             msgLayout?.visibility = View.VISIBLE
             assignmentView.text = ""
             assignmentView.visibility = View.GONE
-        }
-    }
-
-    private fun hookWifiOperateItemView(registry: HookRegistry, cl: ClassLoader) {
-        val operateClass = cl.findClassOrNull(
-            "com.oplus.wirelesssettings.wifi.detail.WifiOperateItemView"
-        ) ?: return
-
-        val targets = operateClass.findAllMethodsNamed("initAnimation") +
-            operateClass.findAllMethodsNamed("setTitle") +
-            operateClass.findAllMethodsNamed("setEnabled")
-
-        registry.registerAll("ws_wifi_operate_style", targets) { chain ->
-            val res = chain.proceed()
-            val cfg = ModuleConfig.current
-            val view = chain.thisObject as? View
-            if (view != null && cfg.enabled && cfg.enableCouiWidgets) {
-                val scheme = M3ColorScheme.from(view.context)
-                val fill = if (view.isEnabled) {
-                    scheme.secondaryContainer
-                } else {
-                    M3ExpressiveTokens.withAlpha(scheme.surfaceContainerHigh, 0.38f)
-                }
-                val radiusPx = M3ExpressiveTokens.dpToPx(view.context, M3ExpressiveTokens.CORNER_LARGE)
-                val morph = operateMorphs[view] ?: ExpressiveMorphDrawable(fill, radiusPx).also {
-                    operateMorphs[view] = it
-                }
-                morph.setTargetColor(fill, animate = false)
-                morph.setTargetCornerRadius(topPx = radiusPx, bottomPx = radiusPx, animate = false)
-                morph.setStateLayerColor(M3ExpressiveTokens.withAlpha(scheme.onSecondaryContainer, 0.12f))
-                view.clipToOutline = false
-                view.background = morph
-
-                val fg = if (view.isEnabled) {
-                    scheme.onSecondaryContainer
-                } else {
-                    M3ExpressiveTokens.withAlpha(scheme.onSecondaryContainer, 0.38f)
-                }
-                view.getFieldValue<TextView>("a")?.let { tv ->
-                    tv.setTextColor(fg)
-                    if (cfg.enableEmphasizedType) {
-                        tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
-                    }
-                }
-                if (view is ViewGroup) {
-                    for (i in 0 until view.childCount) {
-                        val child = view.getChildAt(i)
-                        if (child is ImageView) {
-                            child.imageTintList = ColorStateList.valueOf(fg)
-                        }
-                    }
-                }
-            }
-            res
         }
     }
 

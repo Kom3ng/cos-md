@@ -119,11 +119,11 @@ object CouiSwitchHook {
 
         registry.register(
             "coui_switch_detach",
-            switchClass.findAllMethodsNamed("onDetachedFromWindow").firstOrNull()
+            switchClass.findMethodOrNull("onDetachedFromWindow")
         ) { chain ->
             val res = chain.proceed()
             val sw = chain.thisObject as? View
-            if (sw != null) {
+            if (sw != null && switchClass.isInstance(sw)) {
                 drawStates[sw]?.let { st ->
                     st.animator?.cancel()
                     st.animator = null

@@ -83,24 +83,22 @@ object QsDrawableHook {
         val builders = listOf(
             "com.oplus.systemui.qs.base.res.drawable.GradientTileDrawable\$Builder",
             "com.oplus.systemui.qs.base.res.drawable.MixColorTileDrawable\$Builder",
+            "com.oplus.systemui.qs.base.res.drawable.StateListTileDrawable\$TileTypeConfig\$defaultTypeBuilder\$2\$1",
             "com.oplus.systemui.qs.base.res.drawable.StateListTileDrawable\$TileTypeConfig\$stdTileTypeBuilder\$2\$1"
         )
         for (name in builders) {
             val cls = cl.findClassOrNull(name) ?: continue
-            val buildMethod = cls.findMethodOrNull(
-                "build",
-                View::class.java,
-                Boolean::class.javaPrimitiveType!!
-            )
-            registry.register("qs_draw_builder_${cls.simpleName}", buildMethod) { chain ->
+            val buildMethods = cls.findAllMethodsNamed("build")
+            if (buildMethods.isEmpty()) continue
+            registry.registerAll("qs_draw_builder_${cls.simpleName}", buildMethods) { chain ->
                 val cfg = ModuleConfig.current
-                val view = chain.getArg(0) as? View
+                val view = chain.args.firstOrNull() as? View
                 if (view != null && cfg.enabled && cfg.enableControlCenter && !cfg.useTranslucentBlur) {
                     clearTags(view)
                     val args = chain.args.toTypedArray()
-                    if (args.size >= 2) {
+                    if (args.size >= 2 && args[1] is Boolean) {
                         args[1] = false
-                        return@register chain.proceed(args)
+                        return@registerAll chain.proceed(args)
                     }
                 }
                 chain.proceed()

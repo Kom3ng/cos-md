@@ -48,6 +48,8 @@ SYSUI_RRO_NAMES = {
 
 # New ColorOS 17 SystemUI resources that should also receive M3 Monet mappings
 C17_SYSUI_LIGHT_COLORS: dict[str, str] = {
+    "status_bar_qs_tile_bg_color_active": "@android:color/system_primary_light",
+    "status_bar_qs_tile_bg_color_inactive": "@android:color/system_surface_container_high_light",
     "qs_detail_bg_low_gaussian": "@android:color/system_surface_container_high_light",
     "qs_detail_bg_normal_gaussian": "@android:color/system_surface_container_high_light",
     "qs_detail_bg_low_gaussian_dark": "@android:color/system_surface_container_high_dark",
@@ -72,6 +74,8 @@ C17_SYSUI_LIGHT_COLORS: dict[str, str] = {
 }
 
 C17_SYSUI_NIGHT_COLORS: dict[str, str] = {
+    "status_bar_qs_tile_bg_color_active": "@android:color/system_primary_dark",
+    "status_bar_qs_tile_bg_color_inactive": "@android:color/system_surface_container_high_dark",
     "qs_detail_bg_low_gaussian": "@android:color/system_surface_container_high_dark",
     "qs_detail_bg_normal_gaussian": "@android:color/system_surface_container_high_dark",
     "status_bar_qs_detail_empty_title": "@android:color/system_on_surface_dark",
@@ -311,6 +315,9 @@ def fix_nested_drawables_for_apktool(rro_dir: Path) -> None:
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     if src.resolve() != dest.resolve():
                         shutil.move(str(src), str(dest))
+                    root.remove(elem)
+                    changed = True
+                elif rel.startswith("res/") and not src.is_file():
                     root.remove(elem)
                     changed = True
         if changed:
