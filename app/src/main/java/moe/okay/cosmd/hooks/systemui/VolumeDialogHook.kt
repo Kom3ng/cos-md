@@ -1,34 +1,42 @@
 package moe.okay.cosmd.hooks.systemui
 
+import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.drawable.Drawable
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
+import android.widget.ImageView
 import moe.okay.cosmd.config.ModuleConfig
 import moe.okay.cosmd.hooks.HookRegistry
 import moe.okay.cosmd.hooks.findAllMethodsNamed
 import moe.okay.cosmd.hooks.findClassOrNull
+import moe.okay.cosmd.hooks.findConstructorOrNull
+import moe.okay.cosmd.hooks.findFieldOrNull
 import moe.okay.cosmd.hooks.findMethodOrNull
 import moe.okay.cosmd.hooks.getFieldValue
-import moe.okay.cosmd.theme.M3ColorScheme
-import moe.okay.cosmd.theme.M3ExpressiveTokens
+import moe.okay.cosmd.hooks.setFieldValue
+import java.lang.reflect.Constructor
+import java.lang.reflect.Method
 import java.util.WeakHashMap
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * ColorOS 17 port of COUI Expressive `VolumeDialogOldHook` / segmented L-size vertical slider:
- * Draws Material 3 Expressive segmented vertical volume bars on `OplusVolumeSeekBar`
- * (20dp outer / 4dp inner track segments, 5dp gap, 4dp->2dp press-animated pill stop indicator
- * with +1.5dp horizontal overhang) using Monet RRO colors, while preserving ColorOS native
- * icon & container layout.
+ * Material 3 Expressive segmented vertical volume slider & dynamic icon contrast hook for
+ * ColorOS 17 (`OplusVolumeSeekBar` in both the compact side volume bar and expanded panel).
  *
  * Strictly zero `androidx.*` imports.
  */
@@ -42,6 +50,29 @@ object VolumeDialogHook {
         var animator: ValueAnimator? = null
     )
 
+    private data class IconMotionState(
+        var initialized: Boolean = false,
+        var floatProgress: Float = 0f,
+        var targetFloatProgress: Float = Float.NaN,
+        var animator: ValueAnimator? = null
+    )
+
+    private class LottieBridge(
+        val keyPathStarStar: Any,
+        val colorFilterProp: Any,
+        val simpleColorFilterCtor: Constructor<*>,
+        val valueCallbackCtor: Constructor<*>,
+        val setValueMethod: Method,
+        val addValueCallbackMethod: Method
+    )
+
+    private const val CLASS_SEEKBAR = "com.oplus.systemui.volume.OplusVolumeSeekBar"
+    private const val CLASS_MATERIAL_HOST = "com.oplus.systemui.volume.utils.material.OplusVolumeBarMaterialHost"
+    private const val CLASS_VOLUME_ROW = "com.oplus.systemui.volume.view.OplusVolumeRow"
+    private const val CLASS_VOLUME_DIALOG_VIEW = "com.oplus.systemui.volume.view.OplusVolumeDialogView"
+    private const val CLASS_EFF_ANIM_VIEW = "com.oplus.anim.EffectiveAnimationView"
+    private const val CLASS_OPLUS_EFF_ANIM_VIEW = "com.oplus.systemui.volume.OplusEffectiveAnimationView"
+
     private const val LARGE_RADIUS_DP = 20f
     private const val SMALL_RADIUS_DP = 4f
     private const val HORIZONTAL_INSET_DP = 2f
@@ -51,76 +82,246 @@ object VolumeDialogHook {
     private const val SEPARATOR_OVERHANG_DP = 1.5f
     private const val PRESS_ANIM_MS = 180L
 
+    private const val LOW_PROGRESS_THRESHOLD = 0.33f
+    private const val ICON_FLOAT_GAP_ABOVE_SEP_DP = 12f
+    private const val ICON_TOP_MARGIN_DP = 8f
+    private const val ICON_FLOAT_ANIM_MS = 200L
+
     private val PRESS_INTERPOLATOR = PathInterpolator(0.2f, 0.0f, 0.0f, 1.0f)
     private val barStates = WeakHashMap<View, BarRuntimeState>()
+    private val iconMotionStates = WeakHashMap<View, IconMotionState>()
+    private val iconTintCache = WeakHashMap<View, Int>()
+    private val lottieCallbacks = WeakHashMap<View, Any>()
+
+    private val clearingBackground = ThreadLocal<Boolean>()
+    private val applyingIconTint = ThreadLocal<Boolean>()
+
+    @Volatile
+    private var lottieBridgeAttempted = false
+    @Volatile
+    private var cachedLottieBridge: LottieBridge? = null
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val sepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     fun install(registry: HookRegistry, cl: ClassLoader) {
-        val seekBarCls = cl.findClassOrNull("com.oplus.systemui.volume.OplusVolumeSeekBar")
-        if (seekBarCls != null) {
-            registry.register(
-                "vol_seekbar_touch",
-                seekBarCls.findMethodOrNull("onTouchEvent", MotionEvent::class.java)
-            ) { chain ->
-                val cfg = ModuleConfig.current
-                val bar = chain.thisObject as? View
-                val ev = chain.getArg(0) as? MotionEvent
-                if (bar != null && ev != null && cfg.enabled && cfg.enableVolumePanel) {
-                    when (ev.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> setPressed(bar, true)
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> setPressed(bar, false)
-                    }
-                }
-                val res = chain.proceed()
-                if (bar != null && ev != null && (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL)) {
-                    setPressed(bar, false)
-                }
-                res
-            }
-
-            registry.register(
-                "vol_seekbar_draw",
-                seekBarCls.findMethodOrNull("onDraw", Canvas::class.java)
-            ) { chain ->
-                val cfg = ModuleConfig.current
-                val bar = chain.thisObject as? View
-                val canvas = chain.getArg(0) as? Canvas
-                if (bar != null && canvas != null && cfg.enabled && cfg.enableVolumePanel) {
-                    if (bar.width > 0 && bar.height > 0) {
-                        drawSegmentedVolumeSlider(bar, canvas)
-                    }
-                    return@register null
-                }
-                chain.proceed()
-            }
-        }
-
-        val dialogImplCls = cl.findClassOrNull("com.oplus.systemui.volume.OplusVolumeDialogImpl")
-        if (dialogImplCls != null) {
-            val rowHooks = dialogImplCls.findAllMethodsNamed("initRow") +
-                dialogImplCls.findAllMethodsNamed("updateRowsH")
-            registry.registerAll("vol_dialog_rows", rowHooks) { chain ->
-                val res = chain.proceed()
-                val cfg = ModuleConfig.current
-                if (cfg.enabled && cfg.enableVolumePanel) {
-                    val row = chain.getArg(0)
-                    val slider = row?.getFieldValue<View>("slider")
-                    if (slider != null) {
-                        disableAncestorClipping(slider)
-                    }
-                }
-                res
-            }
-        }
-
+        hookSeekBar(registry, cl)
+        hookMaterialHost(registry, cl)
+        hookVolumeContainers(registry, cl)
+        hookVolumeIcons(registry, cl)
         registry.logInfo("VolumeDialogHook installed")
     }
 
-    private fun drawSegmentedVolumeSlider(view: View, canvas: Canvas) {
-        disableAncestorClipping(view)
+    private fun hookSeekBar(registry: HookRegistry, cl: ClassLoader) {
+        val seekBarCls = cl.findClassOrNull(CLASS_SEEKBAR) ?: return
+
+        registry.register(
+            "vol_seekbar_set_bg",
+            seekBarCls.findMethodOrNull("setBackground", Drawable::class.java)
+        ) { chain ->
+            val cfg = ModuleConfig.current
+            val bar = chain.thisObject as? View
+            if (bar != null && cfg.enabled && cfg.enableVolumePanel &&
+                clearingBackground.get() != true && chain.getArg(0) != null
+            ) {
+                val res = chain.proceed(arrayOf<Any?>(null))
+                clearElevationAndOutline(bar, clearBg = false)
+                return@register res
+            }
+            chain.proceed()
+        }
+
+        registry.register(
+            "vol_seekbar_no_prog_blur",
+            seekBarCls.findMethodOrNull("ensureProgressPlatformBlur")
+        ) { chain ->
+            val cfg = ModuleConfig.current
+            if (cfg.enabled && cfg.enableVolumePanel) {
+                return@register null
+            }
+            chain.proceed()
+        }
+
+        registry.register(
+            "vol_seekbar_attach",
+            seekBarCls.findMethodOrNull("onAttachedToWindow")
+        ) { chain ->
+            val res = chain.proceed()
+            val cfg = ModuleConfig.current
+            val bar = chain.thisObject as? View
+            if (bar != null && cfg.enabled && cfg.enableVolumePanel) {
+                stripNativeSeekBarChrome(bar)
+                bar.invalidate()
+            }
+            res
+        }
+
+        registry.register(
+            "vol_seekbar_touch",
+            seekBarCls.findMethodOrNull("onTouchEvent", MotionEvent::class.java)
+        ) { chain ->
+            val cfg = ModuleConfig.current
+            val bar = chain.thisObject as? View
+            val ev = chain.getArg(0) as? MotionEvent
+            if (bar != null && ev != null && cfg.enabled && cfg.enableVolumePanel) {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> setPressed(bar, true)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> setPressed(bar, false)
+                }
+            }
+            val res = chain.proceed()
+            if (bar != null && ev != null &&
+                (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL)
+            ) {
+                setPressed(bar, false)
+            }
+            res
+        }
+
+        registry.register(
+            "vol_seekbar_draw",
+            seekBarCls.findMethodOrNull("onDraw", Canvas::class.java)
+        ) { chain ->
+            val cfg = ModuleConfig.current
+            val bar = chain.thisObject as? View
+            val canvas = chain.getArg(0) as? Canvas
+            if (bar != null && canvas != null && cfg.enabled && cfg.enableVolumePanel) {
+                stripNativeSeekBarChrome(bar)
+                if (bar.width > 0 && bar.height > 0) {
+                    drawSegmentedVolumeSlider(bar, canvas, cl)
+                }
+                return@register null
+            }
+            chain.proceed()
+        }
+    }
+
+    private fun hookMaterialHost(registry: HookRegistry, cl: ClassLoader) {
+        val materialHostCls = cl.findClassOrNull(CLASS_MATERIAL_HOST) ?: return
+        registry.register(
+            "vol_material_no_outline",
+            materialHostCls.findMethodOrNull("syncElevationAndOutline")
+        ) { chain ->
+            val cfg = ModuleConfig.current
+            val host = chain.thisObject
+            if (host != null && cfg.enabled && cfg.enableVolumePanel) {
+                val hostView = host.getFieldValue<View>("context")
+                if (hostView != null) {
+                    clearElevationAndOutline(hostView, clearBg = true)
+                }
+                host.setFieldValue("hasSetOutline", false)
+                return@register null
+            }
+            chain.proceed()
+        }
+    }
+
+    private fun hookVolumeContainers(registry: HookRegistry, cl: ClassLoader) {
+        val rowCls = cl.findClassOrNull(CLASS_VOLUME_ROW)
+        if (rowCls != null) {
+            registry.register("vol_row_init", rowCls.findMethodOrNull("initRow")) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val row = chain.thisObject
+                if (row != null && cfg.enabled && cfg.enableVolumePanel) {
+                    stripRowViews(row)
+                }
+                res
+            }
+        }
+
+        val dialogViewCls = cl.findClassOrNull(CLASS_VOLUME_DIALOG_VIEW)
+        if (dialogViewCls != null) {
+            registry.registerAll(
+                "vol_dialog_view_rows",
+                dialogViewCls.findAllMethodsNamed("updateRowsH")
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                if (cfg.enabled && cfg.enableVolumePanel) {
+                    val row = runCatching { chain.getArg(0) }.getOrNull()
+                    if (row != null && row.javaClass.name == CLASS_VOLUME_ROW) {
+                        stripRowViews(row)
+                    }
+                }
+                res
+            }
+        }
+    }
+
+    private fun hookVolumeIcons(registry: HookRegistry, cl: ClassLoader) {
+        val effAnimCls = cl.findClassOrNull(CLASS_EFF_ANIM_VIEW) ?: return
+        val oplusIconCls = cl.findClassOrNull(CLASS_OPLUS_EFF_ANIM_VIEW) ?: return
+        val mutators = listOf("setAnimation", "setComposition", "setImageDrawable", "setImageResource")
+        for (mName in mutators) {
+            val methods = effAnimCls.findAllMethodsNamed(mName)
+            if (methods.isEmpty()) continue
+            registry.registerAll("vol_icon_$mName", methods) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val view = chain.thisObject as? ImageView
+                if (view != null && oplusIconCls.isInstance(view) &&
+                    cfg.enabled && cfg.enableVolumePanel && applyingIconTint.get() != true
+                ) {
+                    val rowObj = findRowForView(view)
+                    if (rowObj?.getFieldValue<Boolean>("isMultiMediaVolume") == true) {
+                        iconTintCache.remove(view)
+                        clearIconTint(view, cl)
+                    } else {
+                        val cached = iconTintCache[view]
+                        if (cached != null) {
+                            applyIconTint(view, cached, cl, reattachLottie = true)
+                        }
+                    }
+                }
+                res
+            }
+        }
+    }
+
+    private fun stripRowViews(row: Any) {
+        val sliderFrame = row.getFieldValue<View>("sliderFrame")
+        if (sliderFrame != null) {
+            clearElevationAndOutline(sliderFrame, clearBg = true)
+        }
+        val slider = row.getFieldValue<View>("slider")
+        if (slider != null) {
+            stripNativeSeekBarChrome(slider)
+            slider.invalidate()
+        }
+    }
+
+    private fun stripNativeSeekBarChrome(bar: View) {
+        clearElevationAndOutline(bar, clearBg = true)
+        bar.setFieldValue("mIsSupportDeformation", false)
+        val parent = bar.parent as? View
+        if (parent != null) {
+            clearElevationAndOutline(parent, clearBg = true)
+        }
+        disableAncestorClipping(bar)
+    }
+
+    private fun clearElevationAndOutline(view: View, clearBg: Boolean) {
+        if (clearBg && view.background != null) {
+            clearingBackground.set(true)
+            try {
+                view.background = null
+            } finally {
+                clearingBackground.set(false)
+            }
+        }
+        if (view.foreground != null) {
+            view.foreground = null
+        }
+        if (view.elevation != 0f) view.elevation = 0f
+        if (view.translationZ != 0f) view.translationZ = 0f
+        if (view.stateListAnimator != null) view.stateListAnimator = null
+        if (view.outlineProvider != null) view.outlineProvider = null
+        if (view.clipToOutline) view.clipToOutline = false
+    }
+
+    private fun drawSegmentedVolumeSlider(view: View, canvas: Canvas, cl: ClassLoader) {
         val trackRect = resolveTrackRect(view)
         if (trackRect.width() <= 0f || trackRect.height() <= 0f) return
 
@@ -130,10 +331,7 @@ object VolumeDialogHook {
         if (segRect.width() <= 0f || segRect.height() <= 0f) return
 
         val fraction = resolveProgressFraction(view)
-        val ctx: Context = view.context
-        val scheme = M3ColorScheme.from(ctx)
-        val inactiveCol = scheme.secondaryContainer
-        val activeCol = scheme.primary
+        val (inactiveCol, activeCol) = resolveSliderColors(view.context)
 
         val pressFrac = stepSeparatorPress(view, isPressedOrDragging(view))
         val restH = dp(view, SEPARATOR_HEIGHT_DP)
@@ -176,6 +374,238 @@ object VolumeDialogHook {
             val sepR = sepRect.height() / 2f
             canvas.drawRoundRect(sepRect, sepR, sepR, sepPaint)
         }
+
+        updateRowIcon(view, cl, trackRect, fraction, sepRect.top, activeCol, inactiveCol)
+    }
+
+    private fun resolveSliderColors(ctx: Context): Pair<Int, Int> {
+        val isNight = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val inactiveCol = if (isNight) {
+            resolveAndroidColor(ctx, "system_neutral1_800", Color.rgb(46, 48, 55))
+        } else {
+            resolveAndroidColor(ctx, "system_neutral1_100", Color.rgb(239, 240, 248))
+        }
+        val activeCol = if (isNight) {
+            resolveAndroidColor(ctx, "system_accent1_300", Color.rgb(170, 190, 255))
+        } else {
+            resolveAndroidColor(ctx, "system_accent1_600", Color.rgb(88, 94, 146))
+        }
+        return inactiveCol to activeCol
+    }
+
+    private fun updateRowIcon(
+        slider: View,
+        cl: ClassLoader,
+        trackRect: RectF,
+        fraction: Float,
+        sepTopY: Float,
+        activeCol: Int,
+        inactiveCol: Int
+    ) {
+        val rowObj = findRowForView(slider)
+        val icon = slider.getFieldValue<ImageView>("mIcon")
+            ?: rowObj?.getFieldValue<ImageView>("icon")
+            ?: return
+
+        if (icon.width <= 0 || icon.height <= 0) {
+            icon.post { slider.postInvalidateOnAnimation() }
+            return
+        }
+        disableAncestorClipping(icon)
+
+        val sliderTopInIconParent = resolveOffsetTopInAncestor(slider, icon.parent as? View)
+        if (sliderTopInIconParent != null) {
+            val isLow = fraction <= LOW_PROGRESS_THRESHOLD
+            val desiredBottom = sliderTopInIconParent + sepTopY - dp(slider, ICON_FLOAT_GAP_ABOVE_SEP_DP)
+            val minTop = sliderTopInIconParent + trackRect.top + dp(slider, ICON_TOP_MARGIN_DP)
+            val desiredTop = max(minTop, desiredBottom - icon.height)
+            val floatOffsetY = desiredTop - icon.top
+            val floatFrac = resolveIconFloatProgress(icon, slider, isLow)
+            val targetTranslationY = floatOffsetY * floatFrac
+            if (abs(icon.translationY - targetTranslationY) > 0.5f) {
+                icon.translationY = targetTranslationY
+            }
+
+            if (rowObj?.getFieldValue<Boolean>("isMultiMediaVolume") == true) {
+                if (iconTintCache.remove(icon) != null) {
+                    clearIconTint(icon, cl)
+                }
+                return
+            }
+
+            val ctx = icon.context
+            val normalColor = if (Color.luminance(activeCol) > 0.52f) {
+                resolveAndroidColor(ctx, "system_accent1_800", Color.rgb(37, 49, 73))
+            } else {
+                resolveAndroidColor(ctx, "system_accent1_0", Color.WHITE)
+            }
+            val lowColor = if (Color.luminance(inactiveCol) > 0.52f) {
+                resolveAndroidColor(ctx, "system_neutral1_800", Color.rgb(45, 48, 56))
+            } else {
+                resolveAndroidColor(ctx, "system_neutral1_50", Color.rgb(248, 249, 255))
+            }
+            val targetColor = ArgbEvaluator().evaluate(floatFrac, normalColor, lowColor) as Int
+            if (iconTintCache[icon] != targetColor) {
+                iconTintCache[icon] = targetColor
+                applyIconTint(icon, targetColor, cl, reattachLottie = false)
+            }
+        }
+    }
+
+    private fun resolveOffsetTopInAncestor(view: View, ancestor: View?): Float? {
+        if (ancestor == null) return null
+        var topSum = 0f
+        var current: View? = view
+        var depth = 0
+        while (current != null && current !== ancestor && depth < 8) {
+            topSum += current.top.toFloat()
+            current = current.parent as? View
+            depth++
+        }
+        return if (current === ancestor) topSum else null
+    }
+
+    private fun resolveIconFloatProgress(icon: View, slider: View, isLow: Boolean): Float {
+        val st = iconMotionStates[icon] ?: IconMotionState().also { iconMotionStates[icon] = it }
+        val target = if (isLow) 1f else 0f
+        if (!st.initialized) {
+            st.initialized = true
+            st.targetFloatProgress = target
+            st.floatProgress = target
+            return target
+        }
+        if (st.targetFloatProgress == target) return st.floatProgress
+        st.animator?.cancel()
+        st.targetFloatProgress = target
+        st.animator = ValueAnimator.ofFloat(st.floatProgress, target).apply {
+            duration = ICON_FLOAT_ANIM_MS
+            interpolator = PRESS_INTERPOLATOR
+            addUpdateListener { anim ->
+                st.floatProgress = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                slider.postInvalidateOnAnimation()
+            }
+            start()
+        }
+        return st.floatProgress
+    }
+
+    private fun applyIconTint(
+        icon: ImageView,
+        color: Int,
+        cl: ClassLoader,
+        reattachLottie: Boolean
+    ) {
+        applyingIconTint.set(true)
+        try {
+            if (icon.alpha != 1f) icon.alpha = 1f
+            icon.imageTintList = ColorStateList.valueOf(color)
+            icon.setColorFilter(color, PorterDuff.Mode.SRC_IN)
+            syncLottieColorFilter(icon, color, cl, reattach = reattachLottie)
+            icon.invalidate()
+        } finally {
+            applyingIconTint.set(false)
+        }
+    }
+
+    private fun clearIconTint(icon: ImageView, cl: ClassLoader) {
+        applyingIconTint.set(true)
+        try {
+            icon.imageTintList = null
+            icon.clearColorFilter()
+            val bridge = resolveLottieBridge(cl)
+            val existingCb = lottieCallbacks[icon]
+            if (bridge != null && existingCb != null) {
+                runCatching { bridge.setValueMethod.invoke(existingCb, null) }
+            }
+            icon.invalidate()
+        } finally {
+            applyingIconTint.set(false)
+        }
+    }
+
+    private fun syncLottieColorFilter(
+        icon: ImageView,
+        color: Int,
+        cl: ClassLoader,
+        reattach: Boolean
+    ) {
+        val bridge = resolveLottieBridge(cl) ?: return
+        val effDrawable = icon.getFieldValue<Any>("effectiveDrawable") ?: return
+        runCatching {
+            val simpleFilter = bridge.simpleColorFilterCtor.newInstance(color)
+            val existingCb = lottieCallbacks[icon]
+            if (existingCb == null) {
+                val cb = bridge.valueCallbackCtor.newInstance(simpleFilter)
+                lottieCallbacks[icon] = cb
+                bridge.addValueCallbackMethod.invoke(
+                    effDrawable,
+                    bridge.keyPathStarStar,
+                    bridge.colorFilterProp,
+                    cb
+                )
+            } else {
+                bridge.setValueMethod.invoke(existingCb, simpleFilter)
+                if (reattach) {
+                    bridge.addValueCallbackMethod.invoke(
+                        effDrawable,
+                        bridge.keyPathStarStar,
+                        bridge.colorFilterProp,
+                        existingCb
+                    )
+                }
+            }
+        }
+    }
+
+    private fun resolveLottieBridge(cl: ClassLoader): LottieBridge? {
+        if (lottieBridgeAttempted) return cachedLottieBridge
+        lottieBridgeAttempted = true
+        cachedLottieBridge = runCatching {
+            val keyPathCls = cl.findClassOrNull("com.oplus.anim.model.KeyPath") ?: return@runCatching null
+            val propCls = cl.findClassOrNull("com.oplus.anim.EffectiveAnimationProperty") ?: return@runCatching null
+            val simpleCfCls = cl.findClassOrNull("com.oplus.anim.SimpleColorFilter") ?: return@runCatching null
+            val valueCbCls = cl.findClassOrNull("com.oplus.anim.value.EffectiveValueCallback") ?: return@runCatching null
+            val drawableCls = cl.findClassOrNull("com.oplus.anim.EffectiveAnimationDrawable") ?: return@runCatching null
+
+            val keyPathCtor = keyPathCls.findConstructorOrNull(Array<String>::class.java) ?: return@runCatching null
+            val keyPathStarStar = keyPathCtor.newInstance(arrayOf("**"))
+            val colorFilterField = propCls.findFieldOrNull("COLOR_FILTER") ?: return@runCatching null
+            val colorFilterProp = colorFilterField.get(null) ?: return@runCatching null
+            val simpleCfCtor = simpleCfCls.findConstructorOrNull(Int::class.javaPrimitiveType!!) ?: return@runCatching null
+            val valueCbCtor = valueCbCls.findConstructorOrNull(Any::class.java) ?: return@runCatching null
+            val setValueMethod = valueCbCls.findMethodOrNull("setValue", Any::class.java) ?: return@runCatching null
+            val addValueCbMethod = drawableCls.findMethodOrNull(
+                "addValueCallback",
+                keyPathCls,
+                Any::class.java,
+                valueCbCls
+            ) ?: return@runCatching null
+
+            LottieBridge(
+                keyPathStarStar = keyPathStarStar,
+                colorFilterProp = colorFilterProp,
+                simpleColorFilterCtor = simpleCfCtor,
+                valueCallbackCtor = valueCbCtor,
+                setValueMethod = setValueMethod,
+                addValueCallbackMethod = addValueCbMethod
+            )
+        }.getOrNull()
+        return cachedLottieBridge
+    }
+
+    private fun findRowForView(view: View): Any? {
+        var cur: View? = view
+        var depth = 0
+        while (cur != null && depth < 6) {
+            val tag = cur.tag
+            if (tag != null && tag.javaClass.name == CLASS_VOLUME_ROW) {
+                return tag
+            }
+            cur = cur.parent as? View
+            depth++
+        }
+        return null
     }
 
     private fun resolveTrackRect(view: View): RectF {
@@ -283,6 +713,12 @@ object VolumeDialogHook {
             parent = parent.parent
             depth++
         }
+    }
+
+    private fun resolveAndroidColor(ctx: Context, name: String, fallback: Int): Int {
+        val id = ctx.resources.getIdentifier(name, "color", "android")
+        if (id == 0) return fallback
+        return runCatching { ctx.getColor(id) }.getOrDefault(fallback)
     }
 
     private fun dp(view: View, dpVal: Float): Float =
