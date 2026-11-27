@@ -4,6 +4,10 @@ extracted_apks
 jadx-1.5.7.zip
 README_decompile.md
 tools
+Material You For ColorOS/
+rro-module/build/
+rro-module/.keystore/
+dist/
 .gradle/
 build/
 app/build/

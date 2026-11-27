@@ -13,7 +13,9 @@ data class ModuleConfig(
     val useTranslucentBlur: Boolean = false,
     val enableSpringMorph: Boolean = true,
     val enableEmphasizedType: Boolean = true,
-    val enableScrimTint: Boolean = true
+    val enableScrimTint: Boolean = true,
+    val enableCouiWidgets: Boolean = true,
+    val enableQsCornerMorph: Boolean = true
 ) {
     fun saveTo(prefs: SharedPreferences) {
         prefs.edit()
@@ -25,6 +27,8 @@ data class ModuleConfig(
             .putBoolean(KEY_SPRING_MORPH, enableSpringMorph)
             .putBoolean(KEY_EMPHASIZED_TYPE, enableEmphasizedType)
             .putBoolean(KEY_SCRIM_TINT, enableScrimTint)
+            .putBoolean(KEY_COUI_WIDGETS, enableCouiWidgets)
+            .putBoolean(KEY_QS_CORNER_MORPH, enableQsCornerMorph)
             .apply()
     }
 
@@ -39,6 +43,8 @@ data class ModuleConfig(
         const val KEY_SPRING_MORPH = "enable_spring_morph"
         const val KEY_EMPHASIZED_TYPE = "enable_emphasized_type"
         const val KEY_SCRIM_TINT = "enable_scrim_tint"
+        const val KEY_COUI_WIDGETS = "enable_coui_widgets"
+        const val KEY_QS_CORNER_MORPH = "enable_qs_corner_morph"
 
         @Volatile
         var current: ModuleConfig = ModuleConfig()
@@ -52,7 +58,9 @@ data class ModuleConfig(
                 useTranslucentBlur = prefs.getBoolean(KEY_TRANSLUCENT_BLUR, false),
                 enableSpringMorph = prefs.getBoolean(KEY_SPRING_MORPH, true),
                 enableEmphasizedType = prefs.getBoolean(KEY_EMPHASIZED_TYPE, true),
-                enableScrimTint = prefs.getBoolean(KEY_SCRIM_TINT, true)
+                enableScrimTint = prefs.getBoolean(KEY_SCRIM_TINT, true),
+                enableCouiWidgets = prefs.getBoolean(KEY_COUI_WIDGETS, true),
+                enableQsCornerMorph = prefs.getBoolean(KEY_QS_CORNER_MORPH, true)
             )
         }
     }

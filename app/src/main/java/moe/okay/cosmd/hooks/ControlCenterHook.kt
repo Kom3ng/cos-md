@@ -42,6 +42,7 @@ object ControlCenterHook {
     private val sliderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     fun install(registry: HookRegistry, cl: ClassLoader) {
+        QsDrawableRefreshHook.install(registry, cl)
         hookQsColorUtilFlags(registry, cl)
         hookBaseTiles(registry, cl)
         hookTileLabels(registry, cl)
@@ -54,6 +55,7 @@ object ControlCenterHook {
         hookResPoolsAndSpotlight(registry, cl)
         hookQsSliders(registry, cl)
         hookMediaPanel(registry, cl)
+        QsCornerMorphHook.install(registry, cl)
         QsDetailHook.install(registry, cl)
         registry.logInfo("ControlCenterHook installed")
     }

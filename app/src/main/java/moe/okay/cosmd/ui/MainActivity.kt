@@ -81,13 +81,13 @@ class MainActivity : Activity() {
             typeface = M3ExpressiveTokens.emphasizedTypeface(typeface, bold = true)
         }
         statusSubtitle = TextView(this).apply {
-            text = "请在 LSPosed 管理器中启用模块并勾选系统界面 (com.android.systemui)"
+            text = "请启用模块并勾选系统界面、无线设置、设置等作用域（搭配 RRO 覆盖包效果更佳）"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(scheme.onPrimaryContainer)
             setPadding(0, dp(4f), 0, dp(12f))
         }
         scopeButton = Button(this).apply {
-            text = "申请 SystemUI 作用域"
+            text = "一键申请核心作用域"
             visibility = View.GONE
             setTextColor(scheme.onPrimary)
             background = ExpressiveMorphDrawable(
@@ -171,6 +171,20 @@ class MainActivity : Activity() {
             "下拉通知栏时混入低饱和度动态 surface 色调",
             config.enableScrimTint
         ) { c, v -> c.copy(enableScrimTint = v) }
+
+        addToggleRow(
+            togglesCard,
+            "COUI 全局控件 (卡片 / 开关 / 设置)",
+            "分段卡片 20dp/4dp 间距、M3 开关、设置与无线设置自适应",
+            config.enableCouiWidgets
+        ) { c, v -> c.copy(enableCouiWidgets = v) }
+
+        addToggleRow(
+            togglesCard,
+            "控制中心磁贴圆角形变",
+            "保留原生 TileDrawableWrapper 同步平滑切换 16dp 激活圆角",
+            config.enableQsCornerMorph
+        ) { c, v -> c.copy(enableQsCornerMorph = v) }
 
         content.addView(togglesCard, cardLayoutParams())
 
@@ -326,7 +340,9 @@ class MainActivity : Activity() {
             config.useTranslucentBlur,
             config.enableSpringMorph,
             config.enableEmphasizedType,
-            config.enableScrimTint
+            config.enableScrimTint,
+            config.enableCouiWidgets,
+            config.enableQsCornerMorph
         )
         switchHolders.forEachIndexed { idx, (sw, updater) ->
             if (idx < values.size) sw.isChecked = values[idx]
@@ -347,11 +363,19 @@ class MainActivity : Activity() {
     private fun requestSystemUiScope() {
         val service = (application as? CosExpressiveApp)?.xposedService ?: return
         service.requestScope(
-            listOf("com.android.systemui"),
+            listOf(
+                "com.android.systemui",
+                "com.oplus.wirelesssettings",
+                "com.android.settings",
+                "com.oplus.notificationmanager",
+                "com.oplus.battery",
+                "com.oplus.eyeprotect",
+                "com.oplus.securitypermission"
+            ),
             object : XposedService.OnScopeEventListener {
                 override fun onScopeRequestApproved(approved: MutableList<String>) {
                     runOnUiThread {
-                        Toast.makeText(this@MainActivity, "已授权 SystemUI 作用域", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, "已授权核心作用域", Toast.LENGTH_SHORT).show()
                         updateServiceUi(service)
                     }
                 }
