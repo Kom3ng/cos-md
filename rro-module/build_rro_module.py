@@ -413,6 +413,8 @@ def main() -> int:
             [
                 str(apksigner),
                 "sign",
+                "--v4-signing-enabled",
+                "false",
                 "--ks",
                 str(ks_path),
                 "--ks-pass",

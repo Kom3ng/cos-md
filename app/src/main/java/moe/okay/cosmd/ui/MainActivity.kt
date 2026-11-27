@@ -186,6 +186,13 @@ class MainActivity : Activity() {
             config.enableQsCornerMorph
         ) { c, v -> c.copy(enableQsCornerMorph = v) }
 
+        addToggleRow(
+            togglesCard,
+            "QS Material 矢量图标 (禁用 Lottie)",
+            "屏蔽 ColorOS Lottie 动画，改用 RRO Material 3 矢量图标",
+            config.enableQsLottieFallback
+        ) { c, v -> c.copy(enableQsLottieFallback = v) }
+
         content.addView(togglesCard, cardLayoutParams())
 
         content.addView(TextView(this).apply {
@@ -342,7 +349,8 @@ class MainActivity : Activity() {
             config.enableEmphasizedType,
             config.enableScrimTint,
             config.enableCouiWidgets,
-            config.enableQsCornerMorph
+            config.enableQsCornerMorph,
+            config.enableQsLottieFallback
         )
         switchHolders.forEachIndexed { idx, (sw, updater) ->
             if (idx < values.size) sw.isChecked = values[idx]

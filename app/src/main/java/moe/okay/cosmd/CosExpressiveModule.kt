@@ -8,16 +8,23 @@ import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import moe.okay.cosmd.config.ModuleConfig
-import moe.okay.cosmd.hooks.ControlCenterHook
 import moe.okay.cosmd.hooks.HookRegistry
-import moe.okay.cosmd.hooks.NotificationShadeHook
-import moe.okay.cosmd.hooks.VolumePanelHook
+import moe.okay.cosmd.hooks.systemui.NotificationExpressiveHook
+import moe.okay.cosmd.hooks.systemui.QsDrawableHook
+import moe.okay.cosmd.hooks.systemui.QsHighlightCornerHook
+import moe.okay.cosmd.hooks.systemui.QsLottieHook
+import moe.okay.cosmd.hooks.systemui.QsVerticalSliderHook
+import moe.okay.cosmd.hooks.systemui.ScrimHook
+import moe.okay.cosmd.hooks.systemui.ShadeHeaderForegroundHook
+import moe.okay.cosmd.hooks.systemui.VolumeDialogHook
 import moe.okay.cosmd.hooks.widget.CouiCardListHook
+import moe.okay.cosmd.hooks.widget.CouiPopupHook
 import moe.okay.cosmd.hooks.widget.CouiSwitchHook
 import moe.okay.cosmd.hooks.widget.CouiThemeRejectHook
 
 /**
- * LibXposed API 101/102 module entry point for ColorOS 17 Material 3 Expressive theming.
+ * LibXposed API 101/102 module entry point following COUI Expressive's RRO + surgical-hook
+ * architecture for ColorOS 17 (API 37).
  */
 class CosExpressiveModule : XposedModule() {
 
@@ -38,27 +45,26 @@ class CosExpressiveModule : XposedModule() {
             param.packageName == SYSTEMUI_PKG && processName == SYSTEMUI_PKG -> {
                 initConfigSync()
                 val reg = HookRegistry(this).also { registry = it }
-                reg.logInfo("Attaching M3 Expressive SystemUI hooks in $processName")
-                NotificationShadeHook.install(reg, param.classLoader)
-                ControlCenterHook.install(reg, param.classLoader)
-                VolumePanelHook.install(reg, param.classLoader)
+                reg.logInfo("Attaching COUI Expressive SystemUI hooks in $processName")
+                QsDrawableHook.install(reg, param.classLoader)
+                QsLottieHook.install(reg, param.classLoader)
+                QsHighlightCornerHook.install(reg, param.classLoader)
+                QsVerticalSliderHook.install(reg, param.classLoader)
+                ScrimHook.install(reg, param.classLoader)
+                ShadeHeaderForegroundHook.install(reg, param.classLoader)
+                VolumeDialogHook.install(reg, param.classLoader)
+                NotificationExpressiveHook.install(reg, param.classLoader)
                 CouiSwitchHook.install(reg, param.classLoader)
+                CouiPopupHook.install(reg, param.classLoader)
             }
-            param.packageName == WIRELESS_SETTINGS_PKG && processName == WIRELESS_SETTINGS_PKG -> {
+            param.packageName == WIRELESS_SETTINGS_PKG || param.packageName in COUI_SYSTEM_PKGS -> {
                 initConfigSync()
                 val reg = HookRegistry(this).also { registry = it }
-                reg.logInfo("Attaching M3 Expressive WirelessSettings hooks in $processName")
+                reg.logInfo("Attaching COUI Expressive widget hooks in ${param.packageName}")
                 CouiThemeRejectHook.install(reg, param.classLoader)
                 CouiSwitchHook.install(reg, param.classLoader)
                 CouiCardListHook.install(reg, param.classLoader)
-            }
-            param.packageName in COUI_SYSTEM_PKGS -> {
-                initConfigSync()
-                val reg = HookRegistry(this).also { registry = it }
-                reg.logInfo("Attaching M3 Expressive COUI widget hooks in ${param.packageName}")
-                CouiThemeRejectHook.install(reg, param.classLoader)
-                CouiSwitchHook.install(reg, param.classLoader)
-                CouiCardListHook.install(reg, param.classLoader)
+                CouiPopupHook.install(reg, param.classLoader)
             }
         }
     }
@@ -76,6 +82,7 @@ class CosExpressiveModule : XposedModule() {
             putBoolean(ModuleConfig.KEY_SCRIM_TINT, cfg.enableScrimTint)
             putBoolean(ModuleConfig.KEY_COUI_WIDGETS, cfg.enableCouiWidgets)
             putBoolean(ModuleConfig.KEY_QS_CORNER_MORPH, cfg.enableQsCornerMorph)
+            putBoolean(ModuleConfig.KEY_QS_LOTTIE_FALLBACK, cfg.enableQsLottieFallback)
         })
         return true
     }
@@ -93,7 +100,8 @@ class CosExpressiveModule : XposedModule() {
                 enableEmphasizedType = state.getBoolean(ModuleConfig.KEY_EMPHASIZED_TYPE, true),
                 enableScrimTint = state.getBoolean(ModuleConfig.KEY_SCRIM_TINT, true),
                 enableCouiWidgets = state.getBoolean(ModuleConfig.KEY_COUI_WIDGETS, true),
-                enableQsCornerMorph = state.getBoolean(ModuleConfig.KEY_QS_CORNER_MORPH, true)
+                enableQsCornerMorph = state.getBoolean(ModuleConfig.KEY_QS_CORNER_MORPH, true),
+                enableQsLottieFallback = state.getBoolean(ModuleConfig.KEY_QS_LOTTIE_FALLBACK, true)
             )
         }
         registry?.rebindHotReloadHandles(param.oldHookHandles)

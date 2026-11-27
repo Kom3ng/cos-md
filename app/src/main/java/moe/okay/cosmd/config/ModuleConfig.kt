@@ -15,7 +15,8 @@ data class ModuleConfig(
     val enableEmphasizedType: Boolean = true,
     val enableScrimTint: Boolean = true,
     val enableCouiWidgets: Boolean = true,
-    val enableQsCornerMorph: Boolean = true
+    val enableQsCornerMorph: Boolean = true,
+    val enableQsLottieFallback: Boolean = true
 ) {
     fun saveTo(prefs: SharedPreferences) {
         prefs.edit()
@@ -29,6 +30,7 @@ data class ModuleConfig(
             .putBoolean(KEY_SCRIM_TINT, enableScrimTint)
             .putBoolean(KEY_COUI_WIDGETS, enableCouiWidgets)
             .putBoolean(KEY_QS_CORNER_MORPH, enableQsCornerMorph)
+            .putBoolean(KEY_QS_LOTTIE_FALLBACK, enableQsLottieFallback)
             .apply()
     }
 
@@ -45,6 +47,7 @@ data class ModuleConfig(
         const val KEY_SCRIM_TINT = "enable_scrim_tint"
         const val KEY_COUI_WIDGETS = "enable_coui_widgets"
         const val KEY_QS_CORNER_MORPH = "enable_qs_corner_morph"
+        const val KEY_QS_LOTTIE_FALLBACK = "enable_qs_lottie_fallback"
 
         @Volatile
         var current: ModuleConfig = ModuleConfig()
@@ -60,7 +63,8 @@ data class ModuleConfig(
                 enableEmphasizedType = prefs.getBoolean(KEY_EMPHASIZED_TYPE, true),
                 enableScrimTint = prefs.getBoolean(KEY_SCRIM_TINT, true),
                 enableCouiWidgets = prefs.getBoolean(KEY_COUI_WIDGETS, true),
-                enableQsCornerMorph = prefs.getBoolean(KEY_QS_CORNER_MORPH, true)
+                enableQsCornerMorph = prefs.getBoolean(KEY_QS_CORNER_MORPH, true),
+                enableQsLottieFallback = prefs.getBoolean(KEY_QS_LOTTIE_FALLBACK, true)
             )
         }
     }
