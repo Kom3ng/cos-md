@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
@@ -41,6 +42,7 @@ object ControlCenterHook {
     private val sliderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     fun install(registry: HookRegistry, cl: ClassLoader) {
+        hookQsColorUtilFlags(registry, cl)
         hookBaseTiles(registry, cl)
         hookTileLabels(registry, cl)
         hookHighlightTiles(registry, cl)
@@ -52,7 +54,34 @@ object ControlCenterHook {
         hookResPoolsAndSpotlight(registry, cl)
         hookQsSliders(registry, cl)
         hookMediaPanel(registry, cl)
+        QsDetailHook.install(registry, cl)
         registry.logInfo("ControlCenterHook installed")
+    }
+
+    private fun hookQsColorUtilFlags(registry: HookRegistry, cl: ClassLoader) {
+        val colorUtilClass = cl.findClassOrNull("com.oplus.systemui.qs.base.util.QsColorUtil") ?: return
+        registry.register(
+            "qs_color_util_dark_theme",
+            colorUtilClass.findMethodOrNull(
+                "isNeedDarkThemeColor",
+                Context::class.java,
+                Boolean::class.javaPrimitiveType!!
+            )
+        ) { chain ->
+            val cfg = ModuleConfig.current
+            if (cfg.enabled && cfg.enableControlCenter) false else chain.proceed()
+        }
+        registry.register(
+            "qs_color_util_media_light",
+            colorUtilClass.findMethodOrNull(
+                "isMediaIconNeedUseLightColor",
+                Context::class.java,
+                Boolean::class.javaPrimitiveType!!
+            )
+        ) { chain ->
+            val cfg = ModuleConfig.current
+            if (cfg.enabled && cfg.enableControlCenter) false else chain.proceed()
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1176,6 +1205,78 @@ object ControlCenterHook {
             }
         }
 
+        // Brightness & Volume Slider icon views
+        val volIconClass = cl.findClassOrNull("com.oplus.systemui.qs.base.seek.OplusQsVolumeIconView")
+        if (volIconClass != null) {
+            registry.register("qs_vol_icon_mute_color", volIconClass.findMethodOrNull("getMuteIconColor")) { chain ->
+                val cfg = ModuleConfig.current
+                val v = chain.thisObject as? View
+                if (v != null && cfg.enabled && cfg.enableControlCenter) {
+                    M3ColorScheme.from(v.context).onSecondaryContainer
+                } else {
+                    chain.proceed()
+                }
+            }
+            registry.register("qs_vol_icon_unmute_color", volIconClass.findMethodOrNull("getUnMuteIconColor")) { chain ->
+                val cfg = ModuleConfig.current
+                val v = chain.thisObject as? View
+                if (v != null && cfg.enabled && cfg.enableControlCenter) {
+                    M3ColorScheme.from(v.context).onPrimary
+                } else {
+                    chain.proceed()
+                }
+            }
+            registry.register(
+                "qs_vol_icon_update_color",
+                volIconClass.findMethodOrNull(
+                    "updateIconColor",
+                    Boolean::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!
+                )
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val v = chain.thisObject as? View
+                if (v != null && cfg.enabled && cfg.enableControlCenter) {
+                    val scheme = M3ColorScheme.from(v.context)
+                    val aboveThreshold = chain.getArg(1) as? Boolean ?: false
+                    val color = if (aboveThreshold) scheme.onPrimary else scheme.onSecondaryContainer
+                    v.alpha = 1f
+                    (v as? ImageView)?.setColorFilter(color, PorterDuff.Mode.SRC_IN)
+                }
+                res
+            }
+        }
+
+        val brightnessIconClass = cl.findClassOrNull("com.oplus.systemui.qs.base.seek.ClipBrightnessView")
+        if (brightnessIconClass != null) {
+            registry.register(
+                "qs_brightness_icon_update_color",
+                brightnessIconClass.findMethodOrNull("updateIconColor")
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val v = chain.thisObject as? View
+                if (v != null && cfg.enabled && cfg.enableControlCenter) {
+                    val scheme = M3ColorScheme.from(v.context)
+                    val aboveFieldObj = v.getFieldValue<Any>("aboveThreshold")
+                    val aboveThreshold = runCatching {
+                        aboveFieldObj?.javaClass?.findMethodOrNull("get")?.invoke(aboveFieldObj) as? Boolean
+                    }.getOrNull() ?: false
+                    val color = if (aboveThreshold) scheme.onPrimary else scheme.onSecondaryContainer
+                    runCatching {
+                        v.javaClass.findMethodOrNull(
+                            "setIconColorFilter",
+                            Int::class.javaPrimitiveType!!,
+                            PorterDuff.Mode::class.java
+                        )?.invoke(v, color, PorterDuff.Mode.SRC_IN)
+                    }
+                    v.invalidate()
+                }
+                res
+            }
+        }
+
         val seekBarClass = cl.findClassOrNull(
             "com.oplus.systemui.qs.base.seek.OplusQsVerticalSeekBar"
         ) ?: return
@@ -1287,10 +1388,36 @@ object ControlCenterHook {
                 }.getOrNull() ?: 100
                 val ratio = if (max > 0) progress.toFloat() / max.toFloat() else 0f
                 val iconColor = if (ratio >= 0.22f) scheme.onPrimary else scheme.onSecondaryContainer
-                tintViewTree(toggleView, iconColor)
+                tintSliderToggleView(toggleView, iconColor)
                 return
             }
             parent = parent.parent
+        }
+    }
+
+    private fun tintSliderToggleView(view: View, color: Int) {
+        if (view.javaClass.name.endsWith("ClipBrightnessView")) {
+            runCatching {
+                view.javaClass.findMethodOrNull(
+                    "setIconColorFilter",
+                    Int::class.javaPrimitiveType!!,
+                    PorterDuff.Mode::class.java
+                )?.invoke(view, color, PorterDuff.Mode.SRC_IN)
+            }
+            view.invalidate()
+            return
+        }
+        when (view) {
+            is ImageView -> {
+                view.alpha = 1f
+                view.imageTintList = ColorStateList.valueOf(color)
+                view.setColorFilter(color, PorterDuff.Mode.SRC_IN)
+            }
+            is ViewGroup -> {
+                for (i in 0 until view.childCount) {
+                    tintSliderToggleView(view.getChildAt(i), color)
+                }
+            }
         }
     }
 
@@ -1320,8 +1447,24 @@ object ControlCenterHook {
             result
         }
 
-        val updateColor = baseMediaClass.findMethodOrNull("updateColor")
-        registry.register("qs_media_color", updateColor) { chain ->
+        val noArgHooks = mapOf(
+            "qs_media_color" to baseMediaClass.findMethodOrNull("updateColor"),
+            "qs_media_btn_color" to baseMediaClass.findMethodOrNull("setBtnColor"),
+            "qs_media_attached" to baseMediaClass.findMethodOrNull("onAttachedToWindow")
+        )
+        for ((id, method) in noArgHooks) {
+            registry.register(id, method) { chain ->
+                val result = chain.proceed()
+                val cfg = ModuleConfig.current
+                val panel = chain.thisObject as? View
+                if (panel != null && cfg.enabled && cfg.enableControlCenter) {
+                    styleMediaPanel(panel, setDrawableMethod, cfg)
+                }
+                result
+            }
+        }
+
+        registry.registerAll("qs_media_cover", baseMediaClass.findAllMethodsNamed("bindCoverImg")) { chain ->
             val result = chain.proceed()
             val cfg = ModuleConfig.current
             val panel = chain.thisObject as? View
@@ -1379,6 +1522,25 @@ object ControlCenterHook {
         }
         panel.getFieldValue<TextView>("text")?.setTextColor(scheme.onSurfaceVariant)
         panel.getFieldValue<TextView>("defaultTip")?.setTextColor(scheme.onSurfaceVariant)
+        setColorTargetValue(panel.getFieldValue("titleColorProperty"), scheme.onSurface)
+        setColorTargetValue(panel.getFieldValue("textColorProperty"), scheme.onSurfaceVariant)
+        setColorTargetValue(panel.getFieldValue("defaultTipColorProperty"), scheme.onSurfaceVariant)
+
+        panel.getFieldValue<ImageView>("coverImg")?.let { img ->
+            val defaultCover = panel.getFieldValue<Boolean>("defaultCover") ?: false
+            if (defaultCover) {
+                val radiusPx = M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE)
+                img.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = radiusPx
+                    setColor(scheme.surfaceContainerHighest)
+                }
+                img.setColorFilter(scheme.onSurfaceVariant, PorterDuff.Mode.SRC_IN)
+            } else {
+                img.clearColorFilter()
+                img.background = null
+            }
+        }
 
         panel.getFieldValue<View>("playOrPauseBtn")?.let { btn ->
             val isPauseAction = panel.getFieldValue<Boolean>("isCurPauseAction") ?: false
@@ -1389,6 +1551,13 @@ object ControlCenterHook {
                 tileMorphDrawables[btn] = it
                 btn.background = it
             }
+            if (btn.background !== btnMorph) {
+                btn.background = btnMorph
+            }
+            if (btn.paddingLeft == 0 && btn.paddingTop == 0) {
+                val pad = M3ExpressiveTokens.dpToPxInt(ctx, 6f)
+                btn.setPadding(pad, pad, pad, pad)
+            }
             btnMorph.setTargetColor(scheme.primary, animate = cfg.enableSpringMorph)
             btnMorph.setTargetCornerRadius(
                 topPx = M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE),
@@ -1396,11 +1565,47 @@ object ControlCenterHook {
                 animate = cfg.enableSpringMorph,
                 spec = M3ExpressiveTokens.SPRING_FAST_SPATIAL
             )
-            tintViewTree(btn, scheme.onPrimary)
+            setColorTargetValue(panel.getFieldValue("playOrPauseBtnColorProperty"), scheme.onPrimary)
+            styleMediaLottieButton(btn, scheme.onPrimary)
         }
-        tintViewTree(panel.getFieldValue("preBtn"), scheme.onSurfaceVariant)
-        tintViewTree(panel.getFieldValue("nextBtn"), scheme.onSurfaceVariant)
-        tintViewTree(panel.getFieldValue("mediaOutputBtn"), scheme.primary)
+
+        panel.getFieldValue<View>("preBtn")?.let { btn ->
+            val c = if (btn.isEnabled) scheme.onSurface else M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f)
+            setColorTargetValue(panel.getFieldValue("preBtnColorProperty"), c)
+            styleMediaLottieButton(btn, c)
+        }
+        panel.getFieldValue<View>("nextBtn")?.let { btn ->
+            val c = if (btn.isEnabled) scheme.onSurface else M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f)
+            setColorTargetValue(panel.getFieldValue("nextBtnColorProperty"), c)
+            styleMediaLottieButton(btn, c)
+        }
+        panel.getFieldValue<ImageView>("mediaOutputBtn")?.let { btn ->
+            setColorTargetValue(panel.getFieldValue("mediaOutputBtnColorProperty"), scheme.primary)
+            btn.imageTintList = ColorStateList.valueOf(scheme.primary)
+            btn.setColorFilter(scheme.primary, PorterDuff.Mode.SRC_IN)
+        }
+    }
+
+    private fun setColorTargetValue(target: Any?, color: Int) {
+        if (target == null) return
+        runCatching {
+            target.javaClass.findMethodOrNull("set", Int::class.javaPrimitiveType!!)?.invoke(target, color)
+        }
+    }
+
+    private fun styleMediaLottieButton(btn: View, color: Int) {
+        runCatching {
+            btn.javaClass.findMethodOrNull("setLottieColorFilter", Int::class.javaPrimitiveType!!)?.invoke(btn, color)
+        }
+        val iv = runCatching {
+            btn.javaClass.findMethodOrNull("getImageView")?.invoke(btn) as? ImageView
+        }.getOrNull()
+        if (iv != null) {
+            iv.imageTintList = ColorStateList.valueOf(color)
+            iv.setColorFilter(color, PorterDuff.Mode.SRC_IN)
+        } else {
+            tintViewTree(btn, color)
+        }
     }
 
     // -------------------------------------------------------------------------

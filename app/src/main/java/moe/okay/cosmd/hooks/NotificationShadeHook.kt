@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.service.notification.StatusBarNotification
@@ -23,6 +24,7 @@ import moe.okay.cosmd.theme.M3ColorScheme
 import moe.okay.cosmd.theme.M3ExpressiveTokens
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -42,6 +44,7 @@ object NotificationShadeHook {
         hookNotificationOutline(registry, cl)
         hookNotificationDimensions(registry)
         hookNotificationColorUtil(registry, cl)
+        hookNotificationMaterialColor(registry, cl)
         hookNotificationTypographyAndContrast(registry, cl)
         hookClearAndCloseButtons(registry, cl)
         hookSpotLightSuppression(registry, cl)
@@ -325,6 +328,90 @@ object NotificationShadeHook {
         }
     }
 
+    private fun hookNotificationMaterialColor(registry: HookRegistry, cl: ClassLoader) {
+        val matColorClass = cl.findClassOrNull(
+            "com.oplus.systemui.notification.row.material.NotificationMaterialColorExImpl"
+        )
+        val companionClass = cl.findClassOrNull(
+            "com.oplus.systemui.notification.row.material.NotificationMaterialColorExImpl\$Companion"
+        )
+        val modeEnumClass = cl.findClassOrNull(
+            "com.oplus.systemui.notification.row.material.MaterialColorMode"
+        )
+        val rowClass = cl.findClassOrNull(
+            "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow"
+        )
+
+        val resolveTargetNormalMode = { ctx: Context, enumCls: Class<*> ->
+            val targetName = if (M3ColorScheme.from(ctx).isNight) "NORMAL_DARK" else "NORMAL_LIGHT"
+            runCatching { enumCls.findFieldOrNull(targetName)?.get(null) }.getOrNull()
+        }
+
+        val isSupportedMethods = listOfNotNull(
+            matColorClass?.findMethodOrNull("isSupported", Context::class.java),
+            companionClass?.findMethodOrNull("isSupported", Context::class.java)
+        )
+        registry.registerAll("notif_material_supported", isSupportedMethods) { chain ->
+            val cfg = ModuleConfig.current
+            if (cfg.enabled && cfg.enableNotificationShade) false else chain.proceed()
+        }
+
+        if (matColorClass != null && rowClass != null) {
+            registry.register(
+                "notif_material_row_mode",
+                matColorClass.findMethodOrNull("getColorModeForRow", rowClass)
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                if (!cfg.enabled || !cfg.enableNotificationShade) return@register res
+                val enumRes = res as? Enum<*> ?: return@register res
+                if (enumRes.name == "MATERIAL") {
+                    val rowView = chain.getArg(0) as? View
+                    val ctx = rowView?.context
+                        ?: chain.thisObject?.getFieldValue<Context>("context")
+                        ?: return@register res
+                    resolveTargetNormalMode(ctx, enumRes.javaClass) ?: res
+                } else {
+                    res
+                }
+            }
+        }
+
+        val applierClass = cl.findClassOrNull(
+            "com.oplus.systemui.notification.row.material.MaterialColorApplier"
+        )
+        if (applierClass != null && rowClass != null && modeEnumClass != null) {
+            registry.register(
+                "notif_material_apply_mode",
+                applierClass.findMethodOrNull("applyColorMode", Context::class.java, rowClass, modeEnumClass)
+            ) { chain ->
+                val cfg = ModuleConfig.current
+                if (!cfg.enabled || !cfg.enableNotificationShade) {
+                    return@register chain.proceed()
+                }
+                val ctx = chain.getArg(0) as? Context
+                val row = chain.getArg(1) as? View
+                val mode = chain.getArg(2) as? Enum<*>
+                val res = if (mode?.name == "MATERIAL" && ctx != null) {
+                    val swapped = resolveTargetNormalMode(ctx, mode.javaClass)
+                    if (swapped != null) {
+                        val args = chain.args.toTypedArray()
+                        args[2] = swapped
+                        chain.proceed(args)
+                    } else {
+                        chain.proceed()
+                    }
+                } else {
+                    chain.proceed()
+                }
+                if (row != null && !isRowColorizedOrCustom(row)) {
+                    applyM3ContrastToRowTree(row, cfg)
+                }
+                res
+            }
+        }
+    }
+
     private fun hookNotificationTypographyAndContrast(registry: HookRegistry, cl: ClassLoader) {
         val rowClass = cl.findClassOrNull(
             "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow"
@@ -471,6 +558,84 @@ object NotificationShadeHook {
         if (expandBtnId != 0) {
             styleExpandButton(view.findViewById(expandBtnId), scheme)
         }
+        applyM3ContrastToRowTree(view, cfg)
+    }
+
+    private fun applyM3ContrastToRowTree(root: View, cfg: ModuleConfig) {
+        val scheme = M3ColorScheme.from(root.context)
+        val cardBg = if (scheme.isNight) scheme.surfaceContainerHigh else scheme.surfaceContainerLow
+        val cardLum = Color.luminance(cardBg)
+        val res = root.resources
+        val titleId = android.R.id.title
+        val text1Id = android.R.id.text1
+        val text2Id = android.R.id.text2
+        val secondaryIds = hashSetOf(text1Id, text2Id).apply {
+            arrayOf(
+                "text", "big_text", "time", "chronometer", "header_text_secondary",
+                "header_text_divider", "time_divider",
+                "inbox_text0", "inbox_text1", "inbox_text2", "inbox_text3",
+                "inbox_text4", "inbox_text5", "inbox_text6"
+            ).forEach { name ->
+                val id = res.getIdentifier(name, "id", "android")
+                if (id != 0) add(id)
+            }
+        }
+        val primaryIds = hashSetOf(titleId).apply {
+            arrayOf("title", "app_name_text", "header_text", "conversation_text", "inbox_sender").forEach { name ->
+                val id = res.getIdentifier(name, "id", "android")
+                if (id != 0) add(id)
+            }
+        }
+
+        fun walk(v: View) {
+            val clsName = v.javaClass.name
+            if (clsName.contains("RemoteInputView") ||
+                clsName.endsWith("NotificationBackgroundView") ||
+                clsName.contains("OplusCustomRow") ||
+                clsName.contains("MediaTemplate")
+            ) {
+                return
+            }
+            if (clsName.endsWith("NotificationExpandButton")) {
+                styleExpandButton(v, scheme)
+                return
+            }
+            when (v) {
+                is Button -> {
+                    v.setTextColor(scheme.primary)
+                    if (cfg.enableEmphasizedType) {
+                        v.typeface = M3ExpressiveTokens.emphasizedTypeface(v.typeface, bold = true)
+                    }
+                }
+                is TextView -> {
+                    when {
+                        clsName.contains("DateTimeView") || secondaryIds.contains(v.id) -> {
+                            v.setTextColor(scheme.onSurfaceVariant)
+                        }
+                        primaryIds.contains(v.id) -> {
+                            v.setTextColor(scheme.onSurface)
+                            if (cfg.enableEmphasizedType && v.id == titleId) {
+                                v.typeface = M3ExpressiveTokens.emphasizedTypeface(v.typeface, bold = true)
+                            }
+                        }
+                        else -> {
+                            val lumDiff = abs(Color.luminance(v.currentTextColor) - cardLum)
+                            if (lumDiff < 0.35f) {
+                                val scaledSp = v.textSize / v.resources.displayMetrics.scaledDensity
+                                v.setTextColor(if (scaledSp <= 13f) scheme.onSurfaceVariant else scheme.onSurface)
+                            }
+                        }
+                    }
+                }
+                is ViewGroup -> {
+                    for (i in 0 until v.childCount) {
+                        walk(v.getChildAt(i))
+                    }
+                }
+            }
+        }
+
+        walk(root)
     }
 
     private fun styleActionButtons(view: View?, accentColor: Int, emphasized: Boolean) {
@@ -492,11 +657,15 @@ object NotificationShadeHook {
 
     private fun styleExpandButton(view: View?, scheme: M3ColorScheme) {
         if (view == null) return
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                when (val child = view.getChildAt(i)) {
-                    is TextView -> child.setTextColor(scheme.onSurface)
-                    is ImageView -> child.imageTintList = ColorStateList.valueOf(scheme.onSurface)
+        when (view) {
+            is TextView -> view.setTextColor(scheme.onSurfaceVariant)
+            is ImageView -> {
+                view.imageTintList = ColorStateList.valueOf(scheme.onSurfaceVariant)
+                view.setColorFilter(scheme.onSurfaceVariant, PorterDuff.Mode.SRC_IN)
+            }
+            is ViewGroup -> {
+                for (i in 0 until view.childCount) {
+                    styleExpandButton(view.getChildAt(i), scheme)
                 }
             }
         }

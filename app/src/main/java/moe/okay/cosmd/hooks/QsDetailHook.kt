@@ -1,0 +1,583 @@
+package moe.okay.cosmd.hooks
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.PorterDuff
+import android.graphics.drawable.Drawable
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.RadioButton
+import android.widget.SeekBar
+import android.widget.TextView
+import moe.okay.cosmd.config.ModuleConfig
+import moe.okay.cosmd.theme.ExpressiveMorphDrawable
+import moe.okay.cosmd.theme.M3ColorScheme
+import moe.okay.cosmd.theme.M3ExpressiveTokens
+import java.util.WeakHashMap
+
+/**
+ * Transforms ColorOS 17 Control Center secondary/detail dialogs (WLAN, Bluetooth, DND,
+ * Media Detail, Media Output, Privacy, User, Flashlight, Scenario) into Material 3 Expressive.
+ */
+object QsDetailHook {
+
+    private val detailMorphs = WeakHashMap<View, ExpressiveMorphDrawable>()
+
+    fun install(registry: HookRegistry, cl: ClassLoader) {
+        hookUnifiedDialogBackgrounds(registry, cl)
+        hookOplusQsDetail(registry, cl)
+        hookSplitDetailContainerBinder(registry, cl)
+        hookDetailItemsAdapter(registry, cl)
+        hookMediaDetailDialog(registry, cl)
+        registry.logInfo("QsDetailHook installed")
+    }
+
+    private fun buildDetailSurfaceDrawable(
+        ctx: Context,
+        cfg: ModuleConfig,
+        cornerDp: Float = M3ExpressiveTokens.CORNER_EXTRA_LARGE
+    ): ExpressiveMorphDrawable {
+        val scheme = M3ColorScheme.from(ctx)
+        val fill = M3ExpressiveTokens.applySurfaceAlpha(scheme.surfaceContainerHigh, cfg.useTranslucentBlur)
+        val radiusPx = M3ExpressiveTokens.dpToPx(ctx, cornerDp)
+        return ExpressiveMorphDrawable(fill, radiusPx).apply {
+            setTargetColor(fill, animate = false)
+            setTargetCornerRadius(topPx = radiusPx, topFull = false, animate = false)
+            setStroke(
+                M3ExpressiveTokens.dpToPx(ctx, 1f),
+                M3ExpressiveTokens.withAlpha(scheme.outlineVariant, 0.40f)
+            )
+        }
+    }
+
+    private fun ensureDetailSurfaceDrawable(
+        view: View,
+        cfg: ModuleConfig,
+        cornerDp: Float = M3ExpressiveTokens.CORNER_EXTRA_LARGE
+    ): ExpressiveMorphDrawable {
+        val ctx = view.context
+        val scheme = M3ColorScheme.from(ctx)
+        val fill = M3ExpressiveTokens.applySurfaceAlpha(scheme.surfaceContainerHigh, cfg.useTranslucentBlur)
+        val radiusPx = M3ExpressiveTokens.dpToPx(ctx, cornerDp)
+        val existing = detailMorphs[view]
+        if (existing != null) {
+            existing.setTargetColor(fill, animate = false)
+            existing.setTargetCornerRadius(topPx = radiusPx, topFull = false, animate = false)
+            existing.setStroke(
+                M3ExpressiveTokens.dpToPx(ctx, 1f),
+                M3ExpressiveTokens.withAlpha(scheme.outlineVariant, 0.40f)
+            )
+            if (view.background !== existing) {
+                view.clipToOutline = false
+                view.background = existing
+            }
+            return existing
+        }
+        val morph = buildDetailSurfaceDrawable(ctx, cfg, cornerDp)
+        detailMorphs[view] = morph
+        view.clipToOutline = false
+        view.background = morph
+        return morph
+    }
+
+    // -------------------------------------------------------------------------
+    // Unified Detail Dialog Blur & Background Providers
+    // -------------------------------------------------------------------------
+
+    private fun hookUnifiedDialogBackgrounds(registry: HookRegistry, cl: ClassLoader) {
+        val builderKtClass = cl.findClassOrNull("com.oplus.systemui.qs.base.res.model.QSDrawableBuilderKt")
+        val builderClass = cl.findClassOrNull("com.oplus.systemui.qs.base.res.model.QSDrawableBuilder")
+        if (builderKtClass != null && builderClass != null) {
+            registry.register(
+                "qs_detail_dialog_build",
+                builderKtClass.findMethodOrNull(
+                    "dialogBuild",
+                    builderClass,
+                    View::class.java,
+                    Boolean::class.javaPrimitiveType!!
+                )
+            ) { chain ->
+                val cfg = ModuleConfig.current
+                val view = chain.getArg(1) as? View
+                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                    buildDetailSurfaceDrawable(view.context, cfg)
+                } else {
+                    chain.proceed()
+                }
+            }
+        }
+
+        val bgUtilsClass = cl.findClassOrNull("com.oplus.systemui.qs.detail.utils.QsDetailBackgroundUtils")
+        if (bgUtilsClass != null) {
+            registry.register(
+                "qs_detail_support_blur_mix",
+                bgUtilsClass.findMethodOrNull("isSupportBlurMix", Context::class.java)
+            ) { chain ->
+                val cfg = ModuleConfig.current
+                if (cfg.enabled && cfg.enableControlCenter && !cfg.useTranslucentBlur) {
+                    false
+                } else {
+                    chain.proceed()
+                }
+            }
+
+            registry.register(
+                "qs_detail_provide_blur_4",
+                bgUtilsClass.findMethodOrNull(
+                    "provideBlurBackground",
+                    View::class.java,
+                    Drawable::class.java,
+                    Float::class.javaObjectType,
+                    Boolean::class.javaPrimitiveType!!
+                )
+            ) { chain ->
+                val cfg = ModuleConfig.current
+                val view = chain.getArg(0) as? View
+                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                    buildDetailSurfaceDrawable(view.context, cfg)
+                } else {
+                    chain.proceed()
+                }
+            }
+
+            registry.register(
+                "qs_detail_provide_blur_1",
+                bgUtilsClass.findMethodOrNull("provideBlurBackground", View::class.java)
+            ) { chain ->
+                val cfg = ModuleConfig.current
+                val view = chain.getArg(0) as? View
+                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                    buildDetailSurfaceDrawable(view.context, cfg)
+                } else {
+                    chain.proceed()
+                }
+            }
+        }
+
+        val dialogBlurExClass = cl.findClassOrNull(
+            "com.oplus.systemui.common.dialog.OplusQsDialogBlurBackgroundExImp"
+        )
+        if (dialogBlurExClass != null) {
+            registry.register(
+                "qs_dialog_blur_ex_provide",
+                dialogBlurExClass.findMethodOrNull(
+                    "provideBlurBackground",
+                    View::class.java,
+                    Drawable::class.java,
+                    Int::class.javaObjectType,
+                    Float::class.javaObjectType
+                )
+            ) { chain ->
+                val cfg = ModuleConfig.current
+                val view = chain.getArg(0) as? View
+                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                    buildDetailSurfaceDrawable(view.context, cfg)
+                } else {
+                    chain.proceed()
+                }
+            }
+
+            registry.register(
+                "qs_dialog_privacy_ex_provide",
+                dialogBlurExClass.findMethodOrNull(
+                    "providePrivacyBackground",
+                    View::class.java,
+                    Drawable::class.java
+                )
+            ) { chain ->
+                val cfg = ModuleConfig.current
+                val view = chain.getArg(0) as? View
+                if (view != null && cfg.enabled && cfg.enableControlCenter) {
+                    buildDetailSurfaceDrawable(view.context, cfg)
+                } else {
+                    chain.proceed()
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // OplusQSDetail (Classic & Shared Dialog Frame)
+    // -------------------------------------------------------------------------
+
+    private fun hookOplusQsDetail(registry: HookRegistry, cl: ClassLoader) {
+        val detailClass = cl.findClassOrNull("com.oplus.systemui.qs.detail.OplusQSDetail") ?: return
+        val adapterClass = cl.findClassOrNull("com.android.systemui.plugins.qs.DetailAdapter")
+
+        registry.register("qs_detail_update_bg", detailClass.findMethodOrNull("updateBackground")) { chain ->
+            val res = chain.proceed()
+            val cfg = ModuleConfig.current
+            val detail = chain.thisObject as? View
+            if (detail != null && cfg.enabled && cfg.enableControlCenter) {
+                val frame = detail.getFieldValue<View>("mDetailFrame") ?: detail
+                ensureDetailSurfaceDrawable(frame, cfg)
+                detail.setFieldValue("mBlurProxy", null)
+            }
+            res
+        }
+
+        registry.register("qs_detail_inflate", detailClass.findMethodOrNull("onFinishInflate")) { chain ->
+            val res = chain.proceed()
+            val cfg = ModuleConfig.current
+            val detail = chain.thisObject as? View
+            if (detail != null && cfg.enabled && cfg.enableControlCenter) {
+                styleOplusQsDetailChrome(detail, cfg)
+            }
+            res
+        }
+
+        if (adapterClass != null) {
+            registry.register(
+                "qs_detail_setup_header",
+                detailClass.findMethodOrNull("setupDetailHeader", adapterClass)
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val detail = chain.thisObject as? View
+                if (detail != null && cfg.enabled && cfg.enableControlCenter) {
+                    styleOplusQsDetailChrome(detail, cfg)
+                }
+                res
+            }
+            registry.register(
+                "qs_detail_setup_footer",
+                detailClass.findMethodOrNull("setupDetailFooter", adapterClass)
+            ) { chain ->
+                val res = chain.proceed()
+                val cfg = ModuleConfig.current
+                val detail = chain.thisObject as? View
+                if (detail != null && cfg.enabled && cfg.enableControlCenter) {
+                    styleOplusQsDetailChrome(detail, cfg)
+                }
+                res
+            }
+        }
+    }
+
+    private fun styleOplusQsDetailChrome(detail: View, cfg: ModuleConfig) {
+        val scheme = M3ColorScheme.from(detail.context)
+        detail.getFieldValue<TextView>("mQsDetailHeaderTitle")?.let { tv ->
+            tv.setTextColor(scheme.onSurface)
+            if (cfg.enableEmphasizedType) {
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
+            }
+        }
+        detail.getFieldValue<View>("mButtonDivider")?.setBackgroundColor(
+            M3ExpressiveTokens.withAlpha(scheme.outlineVariant, 0.50f)
+        )
+        detail.getFieldValue<TextView>("mDetailSettingsButton")?.let { tv ->
+            tv.setTextColor(scheme.primary)
+            if (cfg.enableEmphasizedType) {
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
+            }
+        }
+        detail.getFieldValue<TextView>("mDetailHintTextView")?.setTextColor(scheme.onSurfaceVariant)
+    }
+
+    // -------------------------------------------------------------------------
+    // Split Control Center Detail Binder (WLAN, Bluetooth, DND, etc.)
+    // -------------------------------------------------------------------------
+
+    private fun hookSplitDetailContainerBinder(registry: HookRegistry, cl: ClassLoader) {
+        val binderClass = cl.findClassOrNull("com.oplus.systemui.qs.detail.binder.QSDetailContainerBinder")
+            ?: return
+        registry.registerAll("qs_sep_detail_binder", binderClass.findAllMethodsNamed("bind")) { chain ->
+            val res = chain.proceed()
+            val cfg = ModuleConfig.current
+            val root = chain.getArg(0) as? View
+            if (root != null && cfg.enabled && cfg.enableControlCenter) {
+                root.post { styleSplitDetailChrome(root, cfg) }
+            }
+            res
+        }
+    }
+
+    private fun styleSplitDetailChrome(root: View, cfg: ModuleConfig) {
+        val ctx = root.context
+        val scheme = M3ColorScheme.from(ctx)
+        val res = root.resources
+        val pkg = ctx.packageName
+
+        val containerId = res.getIdentifier("detail_container", "id", pkg)
+        val container = (if (containerId != 0) root.findViewById<View>(containerId) else null) ?: root
+        ensureDetailSurfaceDrawable(container, cfg)
+
+        container.findViewById<TextView>(android.R.id.title)?.let { tv ->
+            tv.setTextColor(scheme.onSurface)
+            if (cfg.enableEmphasizedType) {
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
+            }
+        }
+
+        val dividerId = res.getIdentifier("qs_detail_button_divider", "id", pkg)
+        if (dividerId != 0) {
+            container.findViewById<View>(dividerId)?.setBackgroundColor(
+                M3ExpressiveTokens.withAlpha(scheme.outlineVariant, 0.50f)
+            )
+        }
+
+        container.findViewById<TextView>(android.R.id.button2)?.let { tv ->
+            tv.setTextColor(scheme.primary)
+            if (cfg.enableEmphasizedType) {
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
+            }
+        }
+
+        val hintId = res.getIdentifier("detail_hint_textview", "id", pkg)
+        if (hintId != 0) {
+            container.findViewById<TextView>(hintId)?.setTextColor(scheme.onSurfaceVariant)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Detail List Items (WLAN / BT / ScreenRecord / Screenshot items)
+    // -------------------------------------------------------------------------
+
+    private fun hookDetailItemsAdapter(registry: HookRegistry, cl: ClassLoader) {
+        val adapterClass = cl.findClassOrNull(
+            "com.oplus.systemui.qs.base.dialog.OplusQSDetailItems\$Adapter"
+        ) ?: return
+        registry.registerAll("qs_detail_items_bind", adapterClass.findAllMethodsNamed("onBindViewHolder")) { chain ->
+            val res = chain.proceed()
+            val cfg = ModuleConfig.current
+            if (!cfg.enabled || !cfg.enableControlCenter) return@registerAll res
+            val holder = chain.getArg(0) ?: return@registerAll res
+            val itemView = holder.getFieldValue<View>("itemView") ?: return@registerAll res
+            val holderName = holder.javaClass.name
+            styleDetailItemHolder(itemView, holder, holderName, cfg)
+            res
+        }
+    }
+
+    private fun styleDetailItemHolder(itemView: View, holder: Any, holderName: String, cfg: ModuleConfig) {
+        val ctx = itemView.context
+        val scheme = M3ColorScheme.from(ctx)
+        val res = itemView.resources
+        val pkg = ctx.packageName
+
+        if (holderName.endsWith("TitleHolder") || holderName.endsWith("TitleWithRefreshHolder") || holderName.endsWith("TintHolder")) {
+            fun tintHeaderText(v: View) {
+                when (v) {
+                    is TextView -> v.setTextColor(scheme.onSurfaceVariant)
+                    is ImageView -> v.imageTintList = ColorStateList.valueOf(scheme.onSurfaceVariant)
+                    is ViewGroup -> for (i in 0 until v.childCount) tintHeaderText(v.getChildAt(i))
+                }
+            }
+            tintHeaderText(itemView)
+            return
+        }
+
+        itemView.findViewById<TextView>(android.R.id.title)?.let { tv ->
+            tv.setTextColor(scheme.onSurface)
+            if (cfg.enableEmphasizedType) {
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = holderName.contains("TitleCheck"))
+            }
+        }
+        itemView.findViewById<TextView>(android.R.id.summary)?.setTextColor(scheme.onSurfaceVariant)
+        itemView.findViewById<ImageView>(android.R.id.icon)?.let { iv ->
+            if (iv.imageTintList != null) {
+                iv.imageTintList = ColorStateList.valueOf(scheme.onSurfaceVariant)
+            }
+        }
+
+        val freqId = res.getIdentifier("frequency_tag", "id", pkg)
+        if (freqId != 0) {
+            itemView.findViewById<TextView>(freqId)?.setTextColor(scheme.onPrimaryContainer)
+        }
+        val actionId = res.getIdentifier("action_btn", "id", pkg)
+        if (actionId != 0) {
+            itemView.findViewById<TextView>(actionId)?.setTextColor(scheme.primary)
+        }
+        holder.getFieldValue<RadioButton>("mRadioButton")?.buttonTintList =
+            ColorStateList.valueOf(scheme.primary)
+    }
+
+    // -------------------------------------------------------------------------
+    // Expanded Media Detail Panel & "媒体切换" Output Pill
+    // -------------------------------------------------------------------------
+
+    private fun hookMediaDetailDialog(registry: HookRegistry, cl: ClassLoader) {
+        val outputProxyClass = cl.findClassOrNull("com.oplus.systemui.qs.media.OutPutBackgroundProxy")
+        if (outputProxyClass != null) {
+            registry.register(
+                "qs_media_output_proxy_bg",
+                outputProxyClass.findMethodOrNull("applyBackgroundStyle")
+            ) { chain ->
+                val cfg = ModuleConfig.current
+                val proxy = chain.thisObject
+                val container = proxy?.getFieldValue<View>("containerView")
+                if (container != null && cfg.enabled && cfg.enableControlCenter) {
+                    styleMediaOutputPill(container, cfg)
+                    return@register null
+                }
+                chain.proceed()
+            }
+        }
+
+        val holderClass = cl.findClassOrNull(
+            "com.oplus.systemui.qs.media.OplusMediaViewPagerAdapter\$OplusMediaViewHolder"
+        ) ?: return
+
+        registry.register(
+            "qs_media_dialog_view_color",
+            holderClass.findMethodOrNull("updateViewColor\$1")
+        ) { chain ->
+            val res = chain.proceed()
+            val cfg = ModuleConfig.current
+            val holder = chain.thisObject
+            if (holder != null && cfg.enabled && cfg.enableControlCenter) {
+                styleMediaDialogHolder(holder, cfg)
+            }
+            res
+        }
+
+        registry.registerAll("qs_media_dialog_bind", holderClass.findAllMethodsNamed("bind")) { chain ->
+            val res = chain.proceed()
+            val cfg = ModuleConfig.current
+            val holder = chain.thisObject
+            if (holder != null && cfg.enabled && cfg.enableControlCenter) {
+                styleMediaDialogHolder(holder, cfg)
+            }
+            res
+        }
+    }
+
+    private fun styleMediaOutputPill(container: View, cfg: ModuleConfig) {
+        val ctx = container.context
+        val scheme = M3ColorScheme.from(ctx)
+        val fill = M3ExpressiveTokens.applySurfaceAlpha(scheme.secondaryContainer, cfg.useTranslucentBlur)
+        val morph = detailMorphs[container] ?: ExpressiveMorphDrawable(
+            fill,
+            M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE_INCREASED)
+        ).also { detailMorphs[container] = it }
+        morph.setTargetColor(fill, animate = false)
+        morph.setTargetCornerRadius(
+            topPx = M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE_INCREASED),
+            topFull = true,
+            animate = false
+        )
+        container.clipToOutline = false
+        container.background = morph
+
+        if (container is ViewGroup) {
+            for (i in 0 until container.childCount) {
+                when (val child = container.getChildAt(i)) {
+                    is ImageView -> {
+                        child.imageTintList = ColorStateList.valueOf(scheme.onSecondaryContainer)
+                        child.setColorFilter(scheme.onSecondaryContainer, PorterDuff.Mode.SRC_IN)
+                    }
+                    is TextView -> {
+                        child.setTextColor(scheme.onSecondaryContainer)
+                        if (cfg.enableEmphasizedType) {
+                            child.typeface = M3ExpressiveTokens.emphasizedTypeface(child.typeface, bold = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun styleMediaDialogHolder(holder: Any, cfg: ModuleConfig) {
+        val container = holder.getFieldValue<View>("mContainerView") ?: return
+        val ctx = container.context
+        val scheme = M3ColorScheme.from(ctx)
+
+        ensureDetailSurfaceDrawable(container, cfg)
+        holder.setFieldValue("viewBlurProxy", null)
+
+        holder.getFieldValue<TextView>("mTitle")?.let { tv ->
+            tv.setTextColor(scheme.onSurface)
+            if (cfg.enableEmphasizedType) {
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
+            }
+        }
+        holder.getFieldValue<TextView>("mDefaultTip")?.let { tv ->
+            tv.setTextColor(scheme.onSurface)
+            if (cfg.enableEmphasizedType) {
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = false)
+            }
+        }
+        holder.getFieldValue<TextView>("mText")?.setTextColor(scheme.onSurfaceVariant)
+        holder.getFieldValue<TextView>("mCurrentTime")?.setTextColor(scheme.onSurfaceVariant)
+        holder.getFieldValue<TextView>("mTotalTime")?.setTextColor(scheme.onSurfaceVariant)
+
+        val btnStateList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf(-android.R.attr.state_enabled)),
+            intArrayOf(scheme.onSurface, M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f))
+        )
+        for (field in arrayOf("mPreBtn", "mNextBtn", "mLocalFavoriteButton", "mLocalLyricBtn", "mBtnAction1", "mBtnAction2")) {
+            holder.getFieldValue<ImageView>(field)?.let { btn ->
+                btn.clearColorFilter()
+                btn.imageTintList = btnStateList
+            }
+        }
+
+        holder.getFieldValue<ImageView>("mPlayOrPauseBtn")?.let { playBtn ->
+            val mediaData = holder.getFieldValue<Any>("mediaData")
+            val isPlaying = runCatching {
+                mediaData?.javaClass?.findMethodOrNull("isPlaying")?.invoke(mediaData) as? Boolean
+            }.getOrNull() ?: false
+            val btnMorph = detailMorphs[playBtn] ?: ExpressiveMorphDrawable(
+                scheme.primary,
+                M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE)
+            ).also { detailMorphs[playBtn] = it }
+            btnMorph.setTargetColor(scheme.primary, animate = cfg.enableSpringMorph)
+            btnMorph.setTargetCornerRadius(
+                topPx = M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE),
+                topFull = !isPlaying,
+                animate = cfg.enableSpringMorph,
+                spec = M3ExpressiveTokens.SPRING_FAST_SPATIAL
+            )
+            playBtn.background = btnMorph
+            playBtn.imageTintList = ColorStateList.valueOf(scheme.onPrimary)
+            playBtn.setColorFilter(scheme.onPrimary, PorterDuff.Mode.SRC_IN)
+        }
+
+        holder.getFieldValue<ImageView>("mVolumeMin")?.let { iv ->
+            iv.clearColorFilter()
+            iv.imageTintList = ColorStateList.valueOf(scheme.onSurfaceVariant)
+        }
+        holder.getFieldValue<ImageView>("mVolumeMax")?.let { iv ->
+            iv.clearColorFilter()
+            iv.imageTintList = ColorStateList.valueOf(scheme.onSurfaceVariant)
+        }
+        holder.getFieldValue<SeekBar>("mVolumeSeekBar")?.let { sb ->
+            sb.progressBackgroundTintList = ColorStateList.valueOf(scheme.surfaceContainerHighest)
+            sb.progressTintList = ColorStateList.valueOf(scheme.primary)
+            sb.thumbTintList = ColorStateList.valueOf(scheme.primary)
+        }
+
+        holder.getFieldValue<View>("mSeekBar")?.let { sb ->
+            runCatching {
+                sb.javaClass.findMethodOrNull(
+                    "setSeekBarColors",
+                    ColorStateList::class.java,
+                    ColorStateList::class.java,
+                    ColorStateList::class.java
+                )?.invoke(
+                    sb,
+                    ColorStateList.valueOf(scheme.surfaceContainerHighest),
+                    ColorStateList.valueOf(scheme.primary),
+                    null
+                )
+            }
+        }
+
+        holder.getFieldValue<View>("mMediaOutputBtnContainer")?.let { pill ->
+            styleMediaOutputPill(pill, cfg)
+        }
+
+        holder.getFieldValue<ImageView>("mPhotoCover")?.let { photo ->
+            val mediaData = holder.getFieldValue<Any>("mediaData")
+            val artwork = runCatching {
+                mediaData?.javaClass?.findMethodOrNull("getArtwork")?.invoke(mediaData)
+            }.getOrNull()
+            if (artwork == null) {
+                photo.setColorFilter(scheme.onSurfaceVariant, PorterDuff.Mode.SRC_IN)
+            } else {
+                photo.clearColorFilter()
+            }
+        }
+    }
+}
