@@ -94,9 +94,8 @@ object NotificationShadeHook {
             }
 
             runCatching {
-                @Suppress("UNCHECKED_CAST")
-                val listener = getOnDrawListenerMethod?.invoke(ext) as? Function0<*>
-                listener?.invoke()
+                val listener = getOnDrawListenerMethod?.invoke(ext)
+                listener?.javaClass?.findMethodOrNull("invoke")?.invoke(listener)
             }
 
             val ctx = bgView.context

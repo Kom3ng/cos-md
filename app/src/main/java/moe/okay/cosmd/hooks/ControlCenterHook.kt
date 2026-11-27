@@ -574,10 +574,14 @@ object ControlCenterHook {
                 Context::class.java,
                 tileStateClass
             )
+            val pairCtor = getColorMethod?.returnType?.findConstructorOrNull(
+                Any::class.java,
+                Any::class.java
+            )
             registry.register("qs_sep_hl_label_colors", getColorMethod) { chain ->
                 val cfg = ModuleConfig.current
                 val ctx = chain.getArg(0) as? Context
-                if (!cfg.enabled || !cfg.enableControlCenter || ctx == null) {
+                if (!cfg.enabled || !cfg.enableControlCenter || ctx == null || pairCtor == null) {
                     return@register chain.proceed()
                 }
                 val scheme = M3ColorScheme.from(ctx)
@@ -590,7 +594,12 @@ object ControlCenterHook {
                     }
                     else -> scheme.onSurface to scheme.onSurfaceVariant
                 }
-                Pair(ColorStateList.valueOf(primaryFg), ColorStateList.valueOf(secondaryFg))
+                runCatching {
+                    pairCtor.newInstance(
+                        ColorStateList.valueOf(primaryFg),
+                        ColorStateList.valueOf(secondaryFg)
+                    )
+                }.getOrNull() ?: chain.proceed()
             }
         }
 
@@ -1036,22 +1045,92 @@ object ControlCenterHook {
             }
 
             if (colorStateClass != null && colorStateCtor != null) {
-                val updateIconState = poolClass.findMethodOrNull("updateTileIconColorState", colorStateClass)
-                registry.register("qs_pool_icon_color_$shortName", updateIconState) { chain ->
+                val buildIconColorState = { activeColor: Int, inactiveColor: Int, unavailableColor: Int ->
+                    runCatching {
+                        colorStateCtor.newInstance(activeColor, inactiveColor, unavailableColor, false)
+                    }.getOrNull()
+                }
+
+                if (shortName == "SepQSResPool") {
+                    val updateIconStateDual = poolClass.findMethodOrNull(
+                        "updateTileIconColorState",
+                        colorStateClass,
+                        colorStateClass
+                    )
+                    registry.register("qs_pool_icon_color_SepQSResPool", updateIconStateDual) { chain ->
+                        val cfg = ModuleConfig.current
+                        if (!cfg.enabled || !cfg.enableControlCenter) {
+                            return@register chain.proceed()
+                        }
+                        val appCtx = getAppContextSafe() ?: return@register chain.proceed()
+                        val scheme = M3ColorScheme.from(appCtx)
+                        val unavailable = M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f)
+                        val stdState = buildIconColorState(scheme.onPrimary, scheme.onSurfaceVariant, unavailable)
+                            ?: return@register chain.proceed()
+                        val threeStageState = buildIconColorState(scheme.onSurface, scheme.onSurfaceVariant, unavailable)
+                            ?: return@register chain.proceed()
+                        val args = chain.args.toTypedArray()
+                        args[0] = stdState
+                        args[1] = threeStageState
+                        chain.proceed(args)
+                    }
+
+                    val updateThemeIconState = poolClass.findMethodOrNull(
+                        "updateTileIconThemeColorState",
+                        colorStateClass
+                    )
+                    registry.register("qs_pool_theme_icon_color_SepQSResPool", updateThemeIconState) { chain ->
+                        val cfg = ModuleConfig.current
+                        if (!cfg.enabled || !cfg.enableControlCenter) {
+                            return@register chain.proceed()
+                        }
+                        val appCtx = getAppContextSafe() ?: return@register chain.proceed()
+                        val scheme = M3ColorScheme.from(appCtx)
+                        val newState = buildIconColorState(
+                            scheme.onPrimary,
+                            scheme.onSurfaceVariant,
+                            M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f)
+                        ) ?: return@register chain.proceed()
+                        val args = chain.args.toTypedArray()
+                        args[0] = newState
+                        chain.proceed(args)
+                    }
+                } else {
+                    val updateIconState = poolClass.findMethodOrNull("updateTileIconColorState", colorStateClass)
+                    registry.register("qs_pool_icon_color_$shortName", updateIconState) { chain ->
+                        val cfg = ModuleConfig.current
+                        if (!cfg.enabled || !cfg.enableControlCenter) {
+                            return@register chain.proceed()
+                        }
+                        val appCtx = getAppContextSafe() ?: return@register chain.proceed()
+                        val scheme = M3ColorScheme.from(appCtx)
+                        val newState = buildIconColorState(
+                            scheme.onPrimary,
+                            scheme.onSurfaceVariant,
+                            M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f)
+                        ) ?: return@register chain.proceed()
+                        val args = chain.args.toTypedArray()
+                        args[0] = newState
+                        chain.proceed(args)
+                    }
+                }
+
+                val updateDetailIconState = poolClass.findMethodOrNull(
+                    "updateDetailTileIconColorState",
+                    colorStateClass
+                )
+                registry.register("qs_pool_detail_icon_color_$shortName", updateDetailIconState) { chain ->
                     val cfg = ModuleConfig.current
                     if (!cfg.enabled || !cfg.enableControlCenter) {
                         return@register chain.proceed()
                     }
                     val appCtx = getAppContextSafe() ?: return@register chain.proceed()
                     val scheme = M3ColorScheme.from(appCtx)
-                    val newState = runCatching {
-                        colorStateCtor.newInstance(
-                            scheme.onPrimary,
-                            scheme.onSurfaceVariant,
-                            M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f),
-                            false
-                        )
-                    }.getOrNull() ?: return@register chain.proceed()
+                    val newState = buildIconColorState(
+                        scheme.onPrimary,
+                        scheme.onSurfaceVariant,
+                        M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f)
+                    ) ?: return@register chain.proceed()
                     val args = chain.args.toTypedArray()
                     args[0] = newState
                     chain.proceed(args)
