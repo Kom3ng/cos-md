@@ -34,6 +34,11 @@ object M3ExpressiveTokens {
     const val CORNER_EXTRA_EXTRA_LARGE = 48f
     const val CORNER_FULL = -1f
 
+    // M3 Expressive Segmented List Card radii (dp)
+    const val SEGMENTED_OUTER_CORNER_DP = CORNER_LARGE_INCREASED
+    const val SEGMENTED_INNER_CORNER_DP = CORNER_EXTRA_SMALL
+    const val SEGMENTED_ACTIVE_CORNER_DP = CORNER_EXTRA_LARGE
+
     // Expressive Motion Scheme (tokens.md)
     val SPRING_DEFAULT_SPATIAL = SpringSpec(dampingRatio = 0.8f, stiffness = 380f)
     val SPRING_FAST_SPATIAL = SpringSpec(dampingRatio = 0.6f, stiffness = 800f)
@@ -56,6 +61,22 @@ object M3ExpressiveTokens {
      * Optical roundness rule: inner = outer - padding.
      */
     fun nestedRadius(outerDp: Float, paddingDp: Float): Float = max(0f, outerDp - paddingDp)
+
+    /**
+     * M3 Expressive segmented list card corners [topDp, bottomDp] for COUI positionInGroup
+     * (1=top, 2=middle, 3=bottom, 4=single), promoting active/connected items to full 28dp pills.
+     */
+    fun segmentedCardRadiiDp(positionInGroup: Int, isActive: Boolean): FloatArray {
+        if (isActive) {
+            return floatArrayOf(SEGMENTED_ACTIVE_CORNER_DP, SEGMENTED_ACTIVE_CORNER_DP)
+        }
+        return when (positionInGroup) {
+            1 -> floatArrayOf(SEGMENTED_OUTER_CORNER_DP, SEGMENTED_INNER_CORNER_DP)
+            2 -> floatArrayOf(SEGMENTED_INNER_CORNER_DP, SEGMENTED_INNER_CORNER_DP)
+            3 -> floatArrayOf(SEGMENTED_INNER_CORNER_DP, SEGMENTED_OUTER_CORNER_DP)
+            else -> floatArrayOf(SEGMENTED_OUTER_CORNER_DP, SEGMENTED_OUTER_CORNER_DP)
+        }
+    }
 
     fun withAlpha(color: Int, alphaFraction: Float): Int {
         val a = (Color.alpha(color) * alphaFraction.coerceIn(0f, 1f)).roundToInt().coerceIn(0, 255)

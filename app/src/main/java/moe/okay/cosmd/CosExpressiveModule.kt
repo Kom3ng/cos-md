@@ -12,6 +12,7 @@ import moe.okay.cosmd.hooks.ControlCenterHook
 import moe.okay.cosmd.hooks.HookRegistry
 import moe.okay.cosmd.hooks.NotificationShadeHook
 import moe.okay.cosmd.hooks.VolumePanelHook
+import moe.okay.cosmd.hooks.WirelessInlineDetailHook
 
 /**
  * LibXposed API 101/102 module entry point for ColorOS 17 SystemUI M3 Expressive theming.
@@ -30,15 +31,23 @@ class CosExpressiveModule : XposedModule() {
 
     override fun onPackageReady(param: PackageReadyParam) {
         if (isSystemServer || !param.isFirstPackage) return
-        if (param.packageName != SYSTEMUI_PKG || processName != SYSTEMUI_PKG) return
 
-        initConfigSync()
-
-        val reg = HookRegistry(this).also { registry = it }
-        reg.logInfo("Attaching M3 Expressive hooks in $processName")
-        NotificationShadeHook.install(reg, param.classLoader)
-        ControlCenterHook.install(reg, param.classLoader)
-        VolumePanelHook.install(reg, param.classLoader)
+        when {
+            param.packageName == SYSTEMUI_PKG && processName == SYSTEMUI_PKG -> {
+                initConfigSync()
+                val reg = HookRegistry(this).also { registry = it }
+                reg.logInfo("Attaching M3 Expressive hooks in $processName")
+                NotificationShadeHook.install(reg, param.classLoader)
+                ControlCenterHook.install(reg, param.classLoader)
+                VolumePanelHook.install(reg, param.classLoader)
+            }
+            param.packageName == WIRELESS_SETTINGS_PKG && processName == WIRELESS_SETTINGS_PKG -> {
+                initConfigSync()
+                val reg = HookRegistry(this).also { registry = it }
+                reg.logInfo("Attaching M3 Expressive inline detail hooks in $processName")
+                WirelessInlineDetailHook.install(reg, param.classLoader)
+            }
+        }
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
@@ -89,5 +98,6 @@ class CosExpressiveModule : XposedModule() {
 
     companion object {
         private const val SYSTEMUI_PKG = "com.android.systemui"
+        private const val WIRELESS_SETTINGS_PKG = "com.oplus.wirelesssettings"
     }
 }
