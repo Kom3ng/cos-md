@@ -2,8 +2,6 @@ package moe.okay.cosmd.hooks
 
 import android.content.Context
 import android.content.res.ColorStateList
-import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.PorterDuff
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.DrawableWrapper
@@ -33,12 +31,10 @@ object QsDetailHook {
     fun install(registry: HookRegistry, cl: ClassLoader) {
         sysUiClassLoader = cl
         hookUnifiedDialogBackgrounds(registry, cl)
-        hookExpressiveHeaderSwitch(registry, cl)
         hookOplusQsDetail(registry, cl)
         hookSplitDetailContainerBinder(registry, cl)
         hookDetailItemsAdapter(registry, cl)
         hookMediaDetailDialog(registry, cl)
-        hookMediaOutputAdapter(registry, cl)
         hookTransitionLaunchRadii(registry, cl)
         registry.logInfo("QsDetailHook installed")
     }
@@ -216,29 +212,6 @@ object QsDetailHook {
     }
 
     // -------------------------------------------------------------------------
-    // M3 Expressive Header Switch (COUISwitch tagged in QS Detail dialogs)
-    // -------------------------------------------------------------------------
-
-    private fun hookExpressiveHeaderSwitch(registry: HookRegistry, cl: ClassLoader) {
-        val switchClass = cl.findClassOrNull("com.coui.appcompat.couiswitch.COUISwitch") ?: return
-        registry.register(
-            "qs_detail_coui_switch_draw",
-            switchClass.findMethodOrNull("onDraw", Canvas::class.java)
-        ) { chain ->
-            val cfg = ModuleConfig.current
-            val sw = chain.thisObject as? View
-            val canvas = chain.getArg(0) as? Canvas
-            if (sw != null && canvas != null && cfg.enabled && cfg.enableControlCenter &&
-                M3DetailStyleHelper.isExpressiveSwitch(sw)
-            ) {
-                M3DetailStyleHelper.drawExpressiveSwitch(sw, canvas)
-                return@register null
-            }
-            chain.proceed()
-        }
-    }
-
-    // -------------------------------------------------------------------------
     // OplusQSDetail (Classic & Shared Dialog Frame)
     // -------------------------------------------------------------------------
 
@@ -304,21 +277,14 @@ object QsDetailHook {
                 tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
             }
         }
-        detail.getFieldValue<View>("mQsDetailHeaderSwitch")?.let { sw ->
-            M3DetailStyleHelper.tagExpressiveSwitch(sw)
-            sw.invalidate()
-        }
-        detail.getFieldValue<View>("mButtonDivider")?.let { div ->
-            div.setBackgroundColor(Color.TRANSPARENT)
-            div.alpha = 0f
-        }
+        detail.getFieldValue<View>("mButtonDivider")?.setBackgroundColor(
+            M3ExpressiveTokens.withAlpha(scheme.outlineVariant, 0.50f)
+        )
         detail.getFieldValue<TextView>("mDetailSettingsButton")?.let { tv ->
-            M3DetailStyleHelper.styleTonalPillButton(
-                button = tv,
-                cfg = cfg,
-                scheme = scheme,
-                isFooterButton = true
-            )
+            tv.setTextColor(scheme.primary)
+            if (cfg.enableEmphasizedType) {
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
+            }
         }
         detail.getFieldValue<TextView>("mDetailHintTextView")?.setTextColor(scheme.onSurfaceVariant)
     }
@@ -329,63 +295,15 @@ object QsDetailHook {
 
     private fun hookSplitDetailContainerBinder(registry: HookRegistry, cl: ClassLoader) {
         val binderClass = cl.findClassOrNull("com.oplus.systemui.qs.detail.binder.QSDetailContainerBinder")
-        if (binderClass != null) {
-            registry.registerAll("qs_sep_detail_binder", binderClass.findAllMethodsNamed("bind")) { chain ->
-                val res = chain.proceed()
-                val cfg = ModuleConfig.current
-                val root = chain.getArg(0) as? View
-                if (root != null && cfg.enabled && cfg.enableControlCenter) {
-                    root.post { styleSplitDetailChrome(root, cfg) }
-                }
-                res
+            ?: return
+        registry.registerAll("qs_sep_detail_binder", binderClass.findAllMethodsNamed("bind")) { chain ->
+            val res = chain.proceed()
+            val cfg = ModuleConfig.current
+            val root = chain.getArg(0) as? View
+            if (root != null && cfg.enabled && cfg.enableControlCenter) {
+                root.post { styleSplitDetailChrome(root, cfg) }
             }
-        }
-
-        val headerTitleCollector = cl.findClassOrNull(
-            "com.oplus.systemui.qs.detail.binder.QSDetailHeaderBinder\$collectTitleState\$2"
-        )
-        if (headerTitleCollector != null) {
-            registry.registerAll("qs_sep_detail_header_title", headerTitleCollector.findAllMethodsNamed("emit")) { chain ->
-                val res = chain.proceed()
-                val cfg = ModuleConfig.current
-                val tv = chain.thisObject?.getFieldValue<TextView>("\$headerTitle")
-                if (tv != null && cfg.enabled && cfg.enableControlCenter) {
-                    val scheme = M3ColorScheme.from(tv.context)
-                    tv.setTextColor(scheme.onSurface)
-                    if (cfg.enableEmphasizedType) {
-                        tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
-                    }
-                }
-                res
-            }
-        }
-
-        val footerBtnCollector = cl.findClassOrNull(
-            "com.oplus.systemui.qs.detail.binder.QSDetailFooterBinder\$collectSettingsBtnState\$3"
-        )
-        if (footerBtnCollector != null) {
-            registry.registerAll("qs_sep_detail_footer_btn", footerBtnCollector.findAllMethodsNamed("emit")) { chain ->
-                val res = chain.proceed()
-                val cfg = ModuleConfig.current
-                val collector = chain.thisObject
-                val target = collector?.getFieldValue<View>("\$settingsButton")
-                if (target != null && cfg.enabled && cfg.enableControlCenter) {
-                    val classId = collector.getFieldValue<Int>("\$r8\$classId") ?: 0
-                    val scheme = M3ColorScheme.from(target.context)
-                    if (classId == 0 && target is TextView) {
-                        M3DetailStyleHelper.styleTonalPillButton(
-                            button = target,
-                            cfg = cfg,
-                            scheme = scheme,
-                            isFooterButton = true
-                        )
-                    } else if (classId == 2) {
-                        target.setBackgroundColor(Color.TRANSPARENT)
-                        target.alpha = 0f
-                    }
-                }
-                res
-            }
+            res
         }
     }
 
@@ -406,29 +324,18 @@ object QsDetailHook {
             }
         }
 
-        val switchId = res.getIdentifier("detail_switch", "id", pkg)
-        if (switchId != 0) {
-            container.findViewById<View>(switchId)?.let { sw ->
-                M3DetailStyleHelper.tagExpressiveSwitch(sw)
-                sw.invalidate()
-            }
-        }
-
         val dividerId = res.getIdentifier("qs_detail_button_divider", "id", pkg)
         if (dividerId != 0) {
-            container.findViewById<View>(dividerId)?.let { div ->
-                div.setBackgroundColor(Color.TRANSPARENT)
-                div.alpha = 0f
-            }
+            container.findViewById<View>(dividerId)?.setBackgroundColor(
+                M3ExpressiveTokens.withAlpha(scheme.outlineVariant, 0.50f)
+            )
         }
 
         container.findViewById<TextView>(android.R.id.button2)?.let { tv ->
-            M3DetailStyleHelper.styleTonalPillButton(
-                button = tv,
-                cfg = cfg,
-                scheme = scheme,
-                isFooterButton = true
-            )
+            tv.setTextColor(scheme.primary)
+            if (cfg.enableEmphasizedType) {
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
+            }
         }
 
         val hintId = res.getIdentifier("detail_hint_textview", "id", pkg)
@@ -442,23 +349,6 @@ object QsDetailHook {
     // -------------------------------------------------------------------------
 
     private fun hookDetailItemsAdapter(registry: HookRegistry, cl: ClassLoader) {
-        val baseHolderClass = cl.findClassOrNull(
-            "com.oplus.systemui.qs.base.dialog.OplusQSDetailItems\$BaseHolder"
-        )
-        if (baseHolderClass != null) {
-            registry.register(
-                "qs_detail_items_no_divider",
-                baseHolderClass.findMethodOrNull("drawDivider")
-            ) { chain ->
-                val cfg = ModuleConfig.current
-                if (cfg.enabled && cfg.enableControlCenter) {
-                    false
-                } else {
-                    chain.proceed()
-                }
-            }
-        }
-
         val adapterClass = cl.findClassOrNull(
             "com.oplus.systemui.qs.base.dialog.OplusQSDetailItems\$Adapter"
         ) ?: return
@@ -480,122 +370,41 @@ object QsDetailHook {
         val res = itemView.resources
         val pkg = ctx.packageName
 
-        if (holderName.endsWith("TitleHolder") || holderName.endsWith("TitleWithRefreshHolder")) {
-            val titleTv = holder.getFieldValue<TextView>("mTitleView")
-            val refreshTv = holder.getFieldValue<TextView>("mRefreshView")
-            titleTv?.let { tv ->
-                tv.setTextColor(scheme.primary)
-                if (cfg.enableEmphasizedType) {
-                    tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
+        if (holderName.endsWith("TitleHolder") || holderName.endsWith("TitleWithRefreshHolder") || holderName.endsWith("TintHolder")) {
+            fun tintHeaderText(v: View) {
+                when (v) {
+                    is TextView -> v.setTextColor(scheme.onSurfaceVariant)
+                    is ImageView -> v.imageTintList = ColorStateList.valueOf(scheme.onSurfaceVariant)
+                    is ViewGroup -> for (i in 0 until v.childCount) tintHeaderText(v.getChildAt(i))
                 }
             }
-            refreshTv?.let { tv ->
-                tv.setTextColor(scheme.primary)
-                if (cfg.enableEmphasizedType) {
-                    tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
-                }
-            }
-            if (titleTv == null) {
-                fun tintHeaderText(v: View) {
-                    when (v) {
-                        is TextView -> v.setTextColor(scheme.primary)
-                        is ImageView -> v.imageTintList = ColorStateList.valueOf(scheme.primary)
-                        is ViewGroup -> for (i in 0 until v.childCount) tintHeaderText(v.getChildAt(i))
-                    }
-                }
-                tintHeaderText(itemView)
-            }
+            tintHeaderText(itemView)
             return
         }
 
-        if (holderName.endsWith("TintHolder")) {
-            (holder.getFieldValue<TextView>("mTitleView") ?: itemView.findViewById(android.R.id.title))
-                ?.setTextColor(scheme.onSurfaceVariant)
-            return
-        }
-
-        val posInGroup = holder.getFieldValue<Int>("mPositionInGroup") ?: 4
-        val radio = holder.getFieldValue<RadioButton>("mRadioButton")
-        val actionId = res.getIdentifier("action_btn", "id", pkg)
-        val actionBtn = holder.getFieldValue<TextView>("mActionBtn")
-            ?: if (actionId != 0) itemView.findViewById(actionId) else null
-        val isActive = (radio?.isChecked == true) ||
-            (actionBtn?.visibility == View.VISIBLE) ||
-            itemView.isSelected ||
-            itemView.isActivated
-
-        M3DetailStyleHelper.styleSegmentedListCard(
-            itemView = itemView,
-            positionInGroup = posInGroup,
-            isActive = isActive,
-            cfg = cfg,
-            scheme = scheme,
-            applyMargins = true
-        )
-
-        val primaryTextCol = if (isActive) scheme.onPrimaryContainer else scheme.onSurface
-        val secondaryTextCol = if (isActive) {
-            M3ExpressiveTokens.withAlpha(scheme.onPrimaryContainer, 0.80f)
-        } else {
-            scheme.onSurfaceVariant
-        }
-
-        val titleView = holder.getFieldValue<TextView>("mTitle")
-            ?: holder.getFieldValue<TextView>("mTitleView")
-            ?: itemView.findViewById(android.R.id.title)
-        titleView?.let { tv ->
-            tv.setTextColor(primaryTextCol)
+        itemView.findViewById<TextView>(android.R.id.title)?.let { tv ->
+            tv.setTextColor(scheme.onSurface)
             if (cfg.enableEmphasizedType) {
-                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(
-                    tv.typeface,
-                    bold = isActive || holderName.contains("TitleCheck")
-                )
+                tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = holderName.contains("TitleCheck"))
             }
         }
-
-        val summaryView = holder.getFieldValue<TextView>("mSummary")
-            ?: itemView.findViewById(android.R.id.summary)
-        summaryView?.setTextColor(secondaryTextCol)
-        holder.getFieldValue<TextView>("mSecondSummary")?.setTextColor(secondaryTextCol)
-
-        val iconView = holder.getFieldValue<ImageView>("mImageView")
-            ?: holder.getFieldValue<ImageView>("mIcon")
-            ?: itemView.findViewById(android.R.id.icon)
-        iconView?.let { iv ->
-            if (iv.imageTintList != null || isActive) {
-                iv.imageTintList = ColorStateList.valueOf(
-                    if (isActive) scheme.onPrimaryContainer else scheme.onSurfaceVariant
-                )
+        itemView.findViewById<TextView>(android.R.id.summary)?.setTextColor(scheme.onSurfaceVariant)
+        itemView.findViewById<ImageView>(android.R.id.icon)?.let { iv ->
+            if (iv.imageTintList != null) {
+                iv.imageTintList = ColorStateList.valueOf(scheme.onSurfaceVariant)
             }
         }
 
         val freqId = res.getIdentifier("frequency_tag", "id", pkg)
-        val freqView = holder.getFieldValue<TextView>("mFrequency")
-            ?: if (freqId != 0) itemView.findViewById(freqId) else null
-        freqView?.let { tv ->
-            M3DetailStyleHelper.styleBadgePill(tv, scheme, onActiveCard = isActive)
+        if (freqId != 0) {
+            itemView.findViewById<TextView>(freqId)?.setTextColor(scheme.onPrimaryContainer)
         }
-
-        actionBtn?.let { btn ->
-            if (btn.visibility == View.VISIBLE) {
-                M3DetailStyleHelper.styleTonalPillButton(
-                    button = btn,
-                    cfg = cfg,
-                    scheme = scheme,
-                    fillColor = if (isActive) scheme.primary else scheme.secondaryContainer,
-                    contentColor = if (isActive) scheme.onPrimary else scheme.onSecondaryContainer,
-                    isFooterButton = false
-                )
-                val padH = M3ExpressiveTokens.dpToPxInt(ctx, 12f)
-                val padV = M3ExpressiveTokens.dpToPxInt(ctx, 4f)
-                btn.setPadding(padH, padV, padH, padV)
-            }
+        val actionId = res.getIdentifier("action_btn", "id", pkg)
+        if (actionId != 0) {
+            itemView.findViewById<TextView>(actionId)?.setTextColor(scheme.primary)
         }
-
-        radio?.buttonTintList = ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            intArrayOf(scheme.primary, scheme.outline)
-        )
+        holder.getFieldValue<RadioButton>("mRadioButton")?.buttonTintList =
+            ColorStateList.valueOf(scheme.primary)
     }
 
     // -------------------------------------------------------------------------
@@ -652,26 +461,18 @@ object QsDetailHook {
         val ctx = container.context
         val scheme = M3ColorScheme.from(ctx)
         val fill = M3ExpressiveTokens.applySurfaceAlpha(scheme.secondaryContainer, cfg.useTranslucentBlur)
-        val pillPx = M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE_INCREASED)
-        val morph = detailMorphs[container] ?: ExpressiveMorphDrawable(fill, pillPx).also {
-            detailMorphs[container] = it
-        }
+        val morph = detailMorphs[container] ?: ExpressiveMorphDrawable(
+            fill,
+            M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE_INCREASED)
+        ).also { detailMorphs[container] = it }
         morph.setTargetColor(fill, animate = false)
         morph.setTargetCornerRadius(
-            topPx = pillPx,
-            bottomPx = pillPx,
+            topPx = M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE_INCREASED),
             topFull = true,
-            bottomFull = true,
             animate = false
         )
         container.clipToOutline = false
         container.background = morph
-        M3DetailStyleHelper.attachPressMorph(
-            container,
-            morph,
-            M3DetailStyleHelper.CornerState(pillPx, pillPx, topFull = true, bottomFull = true),
-            M3ExpressiveTokens.withAlpha(scheme.onSecondaryContainer, 0.12f)
-        )
 
         if (container is ViewGroup) {
             for (i in 0 until container.childCount) {
@@ -715,17 +516,11 @@ object QsDetailHook {
         holder.getFieldValue<TextView>("mCurrentTime")?.setTextColor(scheme.onSurfaceVariant)
         holder.getFieldValue<TextView>("mTotalTime")?.setTextColor(scheme.onSurfaceVariant)
 
-        for (field in arrayOf("mPreBtn", "mNextBtn", "mLocalFavoriteButton", "mLocalLyricBtn")) {
-            holder.getFieldValue<ImageView>(field)?.let { btn ->
-                M3DetailStyleHelper.styleTonalIconButton(btn, cfg, scheme, onActiveCard = false)
-            }
-        }
-
         val btnStateList = ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf(-android.R.attr.state_enabled)),
             intArrayOf(scheme.onSurface, M3ExpressiveTokens.withAlpha(scheme.onSurface, 0.38f))
         )
-        for (field in arrayOf("mBtnAction1", "mBtnAction2")) {
+        for (field in arrayOf("mPreBtn", "mNextBtn", "mLocalFavoriteButton", "mLocalLyricBtn", "mBtnAction1", "mBtnAction2")) {
             holder.getFieldValue<ImageView>(field)?.let { btn ->
                 btn.clearColorFilter()
                 btn.imageTintList = btnStateList
@@ -737,28 +532,20 @@ object QsDetailHook {
             val isPlaying = runCatching {
                 mediaData?.javaClass?.findMethodOrNull("isPlaying")?.invoke(mediaData) as? Boolean
             }.getOrNull() ?: false
-            val radiusPx = M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE)
-            val btnMorph = detailMorphs[playBtn] ?: ExpressiveMorphDrawable(scheme.primary, radiusPx).also {
-                detailMorphs[playBtn] = it
-            }
+            val btnMorph = detailMorphs[playBtn] ?: ExpressiveMorphDrawable(
+                scheme.primary,
+                M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE)
+            ).also { detailMorphs[playBtn] = it }
             btnMorph.setTargetColor(scheme.primary, animate = cfg.enableSpringMorph)
             btnMorph.setTargetCornerRadius(
-                topPx = radiusPx,
-                bottomPx = radiusPx,
+                topPx = M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE),
                 topFull = !isPlaying,
-                bottomFull = !isPlaying,
                 animate = cfg.enableSpringMorph,
                 spec = M3ExpressiveTokens.SPRING_FAST_SPATIAL
             )
             playBtn.background = btnMorph
             playBtn.imageTintList = ColorStateList.valueOf(scheme.onPrimary)
             playBtn.setColorFilter(scheme.onPrimary, PorterDuff.Mode.SRC_IN)
-            M3DetailStyleHelper.attachPressMorph(
-                playBtn,
-                btnMorph,
-                M3DetailStyleHelper.CornerState(radiusPx, radiusPx, topFull = !isPlaying, bottomFull = !isPlaying),
-                M3ExpressiveTokens.withAlpha(scheme.onPrimary, 0.16f)
-            )
         }
 
         holder.getFieldValue<ImageView>("mVolumeMin")?.let { iv ->
@@ -801,60 +588,10 @@ object QsDetailHook {
                 mediaData?.javaClass?.findMethodOrNull("getArtwork")?.invoke(mediaData)
             }.getOrNull()
             if (artwork == null) {
-                photo.background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = M3ExpressiveTokens.dpToPx(ctx, M3ExpressiveTokens.CORNER_LARGE_INCREASED)
-                    setColor(scheme.primaryContainer)
-                }
-                photo.setColorFilter(scheme.onPrimaryContainer, PorterDuff.Mode.SRC_IN)
+                photo.setColorFilter(scheme.onSurfaceVariant, PorterDuff.Mode.SRC_IN)
             } else {
-                photo.background = null
                 photo.clearColorFilter()
             }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Media Output Switcher Rows (OplusMediaOutputAdapter)
-    // -------------------------------------------------------------------------
-
-    private fun hookMediaOutputAdapter(registry: HookRegistry, cl: ClassLoader) {
-        val holderClass = cl.findClassOrNull(
-            "com.oplus.systemui.media.output.OplusMediaOutputAdapter\$MediaDeviceViewHolder"
-        ) ?: return
-        registry.registerAll("qs_media_output_render", holderClass.findAllMethodsNamed("renderDeviceItem")) { chain ->
-            val res = chain.proceed()
-            val cfg = ModuleConfig.current
-            if (!cfg.enabled || !cfg.enableControlCenter) return@registerAll res
-            val holder = chain.thisObject ?: return@registerAll res
-            val mainContent = holder.getFieldValue<View>("mainContent") ?: return@registerAll res
-            val connectionState = chain.getArg(1)
-            val isConnected = connectionState?.toString() == "CONNECTED"
-            val scheme = M3ColorScheme.from(mainContent.context)
-
-            M3DetailStyleHelper.styleSegmentedListCard(
-                itemView = mainContent,
-                positionInGroup = 4,
-                isActive = isConnected,
-                cfg = cfg,
-                scheme = scheme,
-                applyMargins = false
-            )
-
-            holder.getFieldValue<TextView>("titleText")?.let { tv ->
-                tv.setTextColor(if (isConnected) scheme.onPrimaryContainer else scheme.onSurface)
-                if (cfg.enableEmphasizedType) {
-                    tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = isConnected)
-                }
-            }
-            holder.getFieldValue<TextView>("subTitleText")?.setTextColor(
-                if (isConnected) M3ExpressiveTokens.withAlpha(scheme.onPrimaryContainer, 0.80f)
-                else scheme.onSurfaceVariant
-            )
-            holder.getFieldValue<ImageView>("titleIcon")?.imageTintList = ColorStateList.valueOf(
-                if (isConnected) scheme.onPrimaryContainer else scheme.onSurfaceVariant
-            )
-            res
         }
     }
 
