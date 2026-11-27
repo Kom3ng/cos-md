@@ -16,7 +16,8 @@ data class ModuleConfig(
     val enableScrimTint: Boolean = true,
     val enableCouiWidgets: Boolean = true,
     val enableQsCornerMorph: Boolean = true,
-    val enableQsLottieFallback: Boolean = true
+    val enableQsLottieFallback: Boolean = true,
+    val enableMaterialFolder: Boolean = true
 ) {
     fun saveTo(prefs: SharedPreferences) {
         prefs.edit()
@@ -31,6 +32,7 @@ data class ModuleConfig(
             .putBoolean(KEY_COUI_WIDGETS, enableCouiWidgets)
             .putBoolean(KEY_QS_CORNER_MORPH, enableQsCornerMorph)
             .putBoolean(KEY_QS_LOTTIE_FALLBACK, enableQsLottieFallback)
+            .putBoolean(KEY_MATERIAL_FOLDER, enableMaterialFolder)
             .apply()
     }
 
@@ -48,6 +50,7 @@ data class ModuleConfig(
         const val KEY_COUI_WIDGETS = "enable_coui_widgets"
         const val KEY_QS_CORNER_MORPH = "enable_qs_corner_morph"
         const val KEY_QS_LOTTIE_FALLBACK = "enable_qs_lottie_fallback"
+        const val KEY_MATERIAL_FOLDER = "enable_material_folder"
 
         @Volatile
         var current: ModuleConfig = ModuleConfig()
@@ -64,7 +67,8 @@ data class ModuleConfig(
                 enableScrimTint = prefs.getBoolean(KEY_SCRIM_TINT, true),
                 enableCouiWidgets = prefs.getBoolean(KEY_COUI_WIDGETS, true),
                 enableQsCornerMorph = prefs.getBoolean(KEY_QS_CORNER_MORPH, true),
-                enableQsLottieFallback = prefs.getBoolean(KEY_QS_LOTTIE_FALLBACK, true)
+                enableQsLottieFallback = prefs.getBoolean(KEY_QS_LOTTIE_FALLBACK, true),
+                enableMaterialFolder = prefs.getBoolean(KEY_MATERIAL_FOLDER, true)
             )
         }
     }

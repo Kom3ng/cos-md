@@ -66,7 +66,7 @@ class MainActivity : Activity() {
             typeface = M3ExpressiveTokens.emphasizedTypeface(typeface, bold = false)
         })
         content.addView(TextView(this).apply {
-            text = "ColorOS 17 通知栏 · 控制中心 · 音量面板形态改造"
+            text = "ColorOS 17 通知栏 · 控制中心 · 音量面板 · 桌面文件夹改造"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTextColor(scheme.onSurfaceVariant)
             setPadding(0, dp(4f), 0, dp(20f))
@@ -193,10 +193,17 @@ class MainActivity : Activity() {
             config.enableQsLottieFallback
         ) { c, v -> c.copy(enableQsLottieFallback = v) }
 
+        addToggleRow(
+            togglesCard,
+            "桌面 Material 风格文件夹",
+            "将桌面应用文件夹由液态玻璃切换为 Material 3 动态色调表面",
+            config.enableMaterialFolder
+        ) { c, v -> c.copy(enableMaterialFolder = v) }
+
         content.addView(togglesCard, cardLayoutParams())
 
         content.addView(TextView(this).apply {
-            text = "修改开关后通过 RemotePreferences 实时下发至 SystemUI；若部分全局尺寸未即时变化，重启系统界面即可生效。"
+            text = "修改开关后通过 RemotePreferences 实时下发至 SystemUI 与桌面；首次勾选桌面作用域后需重启桌面一次方可生效。"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(scheme.onSurfaceVariant)
             setPadding(dp(4f), dp(8f), dp(4f), 0)
@@ -322,13 +329,17 @@ class MainActivity : Activity() {
         }
         val scopes = runCatching { service.scope }.getOrDefault(emptyList())
         val hasSystemUi = scopes.contains("com.android.systemui")
+        val hasLauncher = scopes.contains("com.android.launcher")
         statusTitle.text = "已连接 ${service.frameworkName} (API ${service.apiVersion})"
-        statusSubtitle.text = if (hasSystemUi) {
-            "作用域已就绪: com.android.systemui · RemotePreferences 同步中"
-        } else {
-            "尚未包含 com.android.systemui 作用域，请点击下方按钮申请"
+        statusSubtitle.text = when {
+            hasSystemUi && hasLauncher ->
+                "作用域已就绪: SystemUI / 桌面 · RemotePreferences 同步中"
+            hasSystemUi && !hasLauncher ->
+                "已授权 SystemUI，尚未包含桌面 (com.android.launcher) 作用域，请点击下方按钮申请"
+            else ->
+                "尚未包含 com.android.systemui 作用域，请点击下方按钮申请"
         }
-        scopeButton.visibility = if (hasSystemUi) View.GONE else View.VISIBLE
+        scopeButton.visibility = if (!hasSystemUi || !hasLauncher) View.VISIBLE else View.GONE
 
         runCatching {
             val prefs = service.getRemotePreferences(ModuleConfig.PREF_GROUP)
@@ -350,7 +361,8 @@ class MainActivity : Activity() {
             config.enableScrimTint,
             config.enableCouiWidgets,
             config.enableQsCornerMorph,
-            config.enableQsLottieFallback
+            config.enableQsLottieFallback,
+            config.enableMaterialFolder
         )
         switchHolders.forEachIndexed { idx, (sw, updater) ->
             if (idx < values.size) sw.isChecked = values[idx]
@@ -378,7 +390,8 @@ class MainActivity : Activity() {
                 "com.oplus.notificationmanager",
                 "com.oplus.battery",
                 "com.oplus.eyeprotect",
-                "com.oplus.securitypermission"
+                "com.oplus.securitypermission",
+                "com.android.launcher"
             ),
             object : XposedService.OnScopeEventListener {
                 override fun onScopeRequestApproved(approved: MutableList<String>) {

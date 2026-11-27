@@ -9,6 +9,7 @@ import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import moe.okay.cosmd.config.ModuleConfig
 import moe.okay.cosmd.hooks.HookRegistry
+import moe.okay.cosmd.hooks.launcher.LauncherFolderHook
 import moe.okay.cosmd.hooks.systemui.NotificationExpressiveHook
 import moe.okay.cosmd.hooks.systemui.QsDrawableHook
 import moe.okay.cosmd.hooks.systemui.QsHighlightCornerHook
@@ -66,6 +67,13 @@ class CosExpressiveModule : XposedModule() {
                 CouiCardListHook.install(reg, param.classLoader)
                 CouiPopupHook.install(reg, param.classLoader)
             }
+            param.packageName == LAUNCHER_PKG && processName == LAUNCHER_PKG -> {
+                val cl = param.classLoader
+                initConfigSync { LauncherFolderHook.refreshAllFolders(cl) }
+                val reg = HookRegistry(this).also { registry = it }
+                reg.logInfo("Attaching COUI Expressive Launcher hooks in $processName")
+                LauncherFolderHook.install(reg, cl)
+            }
         }
     }
 
@@ -83,6 +91,7 @@ class CosExpressiveModule : XposedModule() {
             putBoolean(ModuleConfig.KEY_COUI_WIDGETS, cfg.enableCouiWidgets)
             putBoolean(ModuleConfig.KEY_QS_CORNER_MORPH, cfg.enableQsCornerMorph)
             putBoolean(ModuleConfig.KEY_QS_LOTTIE_FALLBACK, cfg.enableQsLottieFallback)
+            putBoolean(ModuleConfig.KEY_MATERIAL_FOLDER, cfg.enableMaterialFolder)
         })
         return true
     }
@@ -101,18 +110,20 @@ class CosExpressiveModule : XposedModule() {
                 enableScrimTint = state.getBoolean(ModuleConfig.KEY_SCRIM_TINT, true),
                 enableCouiWidgets = state.getBoolean(ModuleConfig.KEY_COUI_WIDGETS, true),
                 enableQsCornerMorph = state.getBoolean(ModuleConfig.KEY_QS_CORNER_MORPH, true),
-                enableQsLottieFallback = state.getBoolean(ModuleConfig.KEY_QS_LOTTIE_FALLBACK, true)
+                enableQsLottieFallback = state.getBoolean(ModuleConfig.KEY_QS_LOTTIE_FALLBACK, true),
+                enableMaterialFolder = state.getBoolean(ModuleConfig.KEY_MATERIAL_FOLDER, true)
             )
         }
         registry?.rebindHotReloadHandles(param.oldHookHandles)
     }
 
-    private fun initConfigSync() {
+    private fun initConfigSync(onChanged: (() -> Unit)? = null) {
         runCatching {
             val prefs = getRemotePreferences(ModuleConfig.PREF_GROUP)
             ModuleConfig.current = ModuleConfig.loadFrom(prefs)
             val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, _ ->
                 ModuleConfig.current = ModuleConfig.loadFrom(sp)
+                onChanged?.invoke()
             }
             prefsListener = listener
             prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -123,6 +134,7 @@ class CosExpressiveModule : XposedModule() {
 
     companion object {
         private const val SYSTEMUI_PKG = "com.android.systemui"
+        private const val LAUNCHER_PKG = "com.android.launcher"
         private const val WIRELESS_SETTINGS_PKG = "com.oplus.wirelesssettings"
         private val COUI_SYSTEM_PKGS = setOf(
             "com.android.settings",
