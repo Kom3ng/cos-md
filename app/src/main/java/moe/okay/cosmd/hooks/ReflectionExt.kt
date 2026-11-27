@@ -121,13 +121,10 @@ class HookRegistry(private val module: XposedModule) {
         }
     }
 
-    fun rebindHotReloadHandles(oldHandles: Set<HookHandle>) {
-        // Handles created in the new generation register fresh hookers; any matching
-        // deterministic hooker by ID is swapped atomically if present.
+    fun rebindHotReloadHandles(oldHandles: List<HookHandle>) {
+        // Atomically replace surviving hook handles from the previous module generation by exact ID.
         for (oldHandle in oldHandles) {
-            val matching = hookers.entries.firstOrNull { (id, _) ->
-                oldHandle.toString().contains(id)
-            }?.value
+            val matching = oldHandle.id?.let { hookers[it] }
             if (matching != null) {
                 runCatching { oldHandle.replaceHook(matching) }
             }

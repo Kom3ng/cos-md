@@ -569,7 +569,7 @@ object VolumePanelHook {
                 val callbackClass = cl.findClassOrNull("com.oplus.anim.value.EffectiveValueCallback") ?: return
                 val filterProp = propClass.findFieldOrNull("COLOR_FILTER")?.get(null) ?: return
                 val keyPath = keyPathClass.getConstructor(Array<String>::class.java)
-                    .newInstance(arrayOf("**"))
+                    .newInstance(arrayOf("**") as Any)
                 val colorFilter = PorterDuffColorFilter(color, PorterDuff.Mode.SRC_ATOP)
                 val callback = callbackClass.getConstructor(Any::class.java).newInstance(colorFilter)
                 effectiveDrawable.javaClass.findMethodOrNull(

@@ -34,6 +34,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    java {
+        toolchain {
+            languageVersion.set(JavaLanguageVersion.of(17))
+        }
+    }
+
     packaging {
         resources {
             excludes += setOf(
@@ -46,7 +52,7 @@ android {
 
 dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
-    implementation("io.github.libxposed:service:102.0.1")
+    implementation("io.github.libxposed:service:102.0.0")
 
     testImplementation("junit:junit:4.13.2")
 }

@@ -95,10 +95,16 @@ object NotificationShadeHook {
             val ctx = bgView.context
             val scheme = M3ColorScheme.from(ctx)
             val width = bgView.width
-            val actualHeight = bgView.getFieldValue<Int>("mActualHeight")
+            val actualHeight = runCatching {
+                bgView.javaClass.findMethodOrNull("getActualHeight")?.invoke(bgView) as? Int
+            }.getOrNull()
+                ?: bgView.getFieldValue<Int>("mActualHeight")
                 ?: bgView.getFieldValue<Int>("actualHeight")
                 ?: bgView.height
-            val actualWidth = bgView.getFieldValue<Int>("mActualWidth")
+            val actualWidth = runCatching {
+                bgView.javaClass.findMethodOrNull("getActualWidth")?.invoke(bgView) as? Int
+            }.getOrNull()
+                ?: bgView.getFieldValue<Int>("mActualWidth")
                 ?: bgView.getFieldValue<Int>("actualWidth")
                 ?: width
             if (width <= 0 || actualHeight <= 0 || actualWidth <= 0) {
@@ -293,7 +299,8 @@ object NotificationShadeHook {
                 tv.typeface = M3ExpressiveTokens.emphasizedTypeface(tv.typeface, bold = true)
                 tv.setTextColor(scheme.onSurface)
             }
-            val textView = view.findViewById<TextView>(android.R.id.text)
+            val textId = view.resources.getIdentifier("text", "id", "android")
+            val textView = if (textId != 0) view.findViewById<TextView>(textId) else null
             textView?.setTextColor(scheme.onSurfaceVariant)
             result
         }
